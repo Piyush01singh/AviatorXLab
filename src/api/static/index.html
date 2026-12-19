@@ -125,6 +125,19 @@
           </details>
         </div>
         <div class="panel">
+          <h2>Did the next round reach 2×?</h2>
+          <p>Exploratory results from five chronological tests. Each site uses
+            its own history. The Stake rounds were also used in earlier comparisons.</p>
+          <label>Archive <select id="archive"></select></label>
+          <p id="sample"></p>
+          <div id="rollingScores"></div>
+          <p>Accuracy counts correct calls. Balanced accuracy gives both outcomes
+            equal weight. Lower Brier scores mean smaller probability errors.</p>
+          <h3>Fresh Stake rounds</h3>
+          <p id="future" role="status">Checking verified forecasts…</p>
+          <button id="refreshResearch">Refresh count</button>
+        </div>
+        <div class="panel">
           <h2>Training</h2>
           <p>
             Review the combined archive and session data before retraining the

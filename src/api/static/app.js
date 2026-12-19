@@ -65,6 +65,53 @@ function table(headers, rows, highlight) {
     <tbody>${rows.map((row) => `<tr class="${row[0] === highlight ? "highlight" : ""}">${cells(row, "td")}</tr>`).join("")}</tbody></table></div>`;
 }
 
+async function research() {
+  let data;
+  try {
+    data = await request("research/two-x");
+  } catch (error) {
+    $("future").textContent =
+      "Research scores unavailable. Check that the latest dashboard server is running.";
+    return;
+  }
+  const { sources, future } = data;
+  const archive = $("archive");
+  const selected = archive.value || "Stake";
+  archive.replaceChildren(...Object.keys(sources).map((s) => new Option(s, s)));
+  archive.value = selected;
+  archive.onchange = () => {
+    const { evaluated, scores, always_below } = sources[archive.value];
+    $("sample").textContent =
+      `${evaluated.toLocaleString()} calls · Always below 2× got ${pct(always_below)} right.`;
+    $("rollingScores").innerHTML = table(
+      ["Method", "Correct", "Accuracy", "Balanced accuracy", "Brier"],
+      Object.entries(scores)
+        .sort((a, b) => b[1].accuracy - a[1].accuracy)
+        .map(([name, s]) => [
+          name, Math.round(evaluated * s.accuracy).toLocaleString(),
+          pct(s.accuracy), pct(s.balanced_accuracy), score(s.brier),
+        ]),
+      "Fixed baseline",
+    );
+  };
+  archive.onchange();
+  if (!future) {
+    $("future").textContent = "Could not verify the forecast log. Try refreshing.";
+    return;
+  }
+  const { count, target, passed, challenger, baseline, gain_interval } = future;
+  const progress = `${count.toLocaleString()} of ${target.toLocaleString()} verified. `;
+  $("future").textContent = progress + (passed == null
+    ? "XGBoost and the fixed baseline will be compared once the sample is complete." +
+      (future.matching_model ? "" : " The frozen XGBoost model is not loaded.")
+    : `XGBoost ${pct(challenger.accuracy)} vs baseline ${pct(baseline.accuracy)}. ` +
+      `95% interval for the gain in percentage points: ${gain_interval.map(v => (100 * v).toFixed(2)).join(" to ")}. ` +
+      `Brier scores ${score(challenger.brier)} vs ${score(baseline.brier)}. ` +
+      (passed ? "Both checks passed." : "No confirmed improvement."));
+}
+
+$("refreshResearch").onclick = () => research().catch(message);
+
 function modelTable(models) {
   return table(
     ["Model", ...targets.map(label)],
@@ -521,7 +568,10 @@ function navigate() {
   });
   if (page === "live") watch();
   else stream?.close();
-  if (page === "models") trainingStatus().catch(message);
+  if (page === "models") {
+    trainingStatus().catch(message);
+    research().catch(message);
+  }
   if (page === "overview" && report) overview();
   if (page === "import" && uploaded) displayUpload();
   window.scrollTo(0, 0);

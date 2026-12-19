@@ -73,6 +73,21 @@ async def add_no_cache_headers(request: Request, call_next):
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+@app.get("/api/research/two-x")
+def two_x_report():
+    from src.evaluation.two_x import prospective, FINGERPRINT
+
+    path = STATIC_DIR.parents[2] / "results/reports/two_x.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        report["future"] = prospective(Path("data/live"))
+        report["future"]["matching_model"] = getattr(registry, "xgb_fingerprint", None) == FINGERPRINT
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.exception("Unable to verify the prospective ledger")
+        report["future"] = None
+    return report
+
+
 @app.get("/api/health")
 async def health_check() -> JSONResponse:
     """Check API and model status."""
