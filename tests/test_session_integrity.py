@@ -30,3 +30,17 @@ def test_csv_catches_up_after_restart(tmp_path):
     assert collector.record_genuine_round(round_id=612, multiplier=2.0)
     ids = [json.loads(line)["round_id"] for line in collector.jsonl_path.read_text().splitlines()]
     assert pd.read_csv(collector.csv_path).round_id.tolist() == ids
+
+
+def test_mixed_timestamp_formats_keep_live_rows():
+    import pandas as pd
+    from src.data.cleaner import DataCleaner
+
+    rows = pd.DataFrame({
+        "round_id": [1, 3, 2],
+        "timestamp": ["2023-08-18T22:22:06", "2026-10-14T03:12:57.716291+00:00",
+                      "2026-10-14T05:30:00+05:30"],
+        "multiplier": [1, 2, 3],
+    })
+    cleaned, _ = DataCleaner().clean(rows)
+    assert cleaned.round_id.tolist() == [1, 2, 3]

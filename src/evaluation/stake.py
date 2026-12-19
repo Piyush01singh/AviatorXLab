@@ -53,10 +53,12 @@ def load_session(directory, session):
                   for r in records(directory / "quarantine_rounds.jsonl")}
     counts = Counter(str(r["round_id"]) for r in rows)
     ledger = {}
+    written = {}
     for entry in records(directory / "prediction_ledger.jsonl"):
         if str(entry["round_id"]) in counts:
             if "pre_round_forecast" in entry:
                 ledger[entry["pre_round_hash"]] = entry["pre_round_forecast"]
+                written[entry["pre_round_hash"]] = entry["timestamp"]
             elif "resolution" in entry:
                 ledger[entry["resolution_hash"]] = entry["resolution"]
 
@@ -75,13 +77,17 @@ def load_session(directory, session):
             if not (r["validation_status"] == "VALID" and not r.get("quarantine_reasons")
                     and r["source"] == pre["source_provenance"] == "browser_observer"
                     and checksum == r["checksum"] == r["record_hash"]
-                    and outcome["linked_pre_round_hash"] == r["pre_round_hash"]
+                    and outcome["linked_pre_round_hash"] == r["pre_round_hash"] == r["linked_pre_round_hash"]
+                    and pre["model_predictions"] == r["model_predictions"]
+                    and pre["input_feature_hash"] == r["input_feature_hash"]
+                    and pre["selected_forecast"] == r["selected_forecast"]
                     and np.isfinite(multiplier) and multiplier >= 1
                     and multiplier == outcome["actual_multiplier"]):
                 raise ValueError("Invalid outcome")
             times = pre["event_timestamps"]
             if not (timestamp(times["available_data_cutoff_ts"]) <= timestamp(times["prediction_generation_ts"])
-                    == timestamp(r["prediction_generation_timestamp"]) < timestamp(r["round_start_flying_ts"])
+                    == timestamp(r["prediction_generation_timestamp"])
+                    <= timestamp(written[r["pre_round_hash"]]) < timestamp(r["round_start_flying_ts"])
                     <= timestamp(r["timestamp"]) == timestamp(outcome["crash_timestamp"])
                     and r["backend_monotonic_prediction_ts"] < r["backend_monotonic_flying_ts"]
                     <= r["backend_monotonic_crash_ts"]):
