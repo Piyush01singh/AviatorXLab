@@ -13,6 +13,7 @@ import pandas as pd
 
 from src.api.inference import (
     load_benchmark_comparison_table,
+    load_stake_report,
     process_round_records,
     registry,
 )
@@ -385,8 +386,8 @@ async def get_retrain_preview() -> JSONResponse:
         "final_training_row_count": final_rows,
         "historical_data": {
             "source": "data/raw/real_aviator_historical.csv",
-            "provenance": "Provably Fair Stake Historical Archive",
-            "row_count": 15962,
+            "provenance": "Historical 22bet archive",
+            "row_count": sum(f["valid_rows"] for f in manifest["files"] if f["source"] == "approved_historical"),
         },
         "models_to_retrain": [
             "Logistic Regression",
@@ -571,6 +572,14 @@ async def get_sample_data(
     except Exception as e:
         logger.error(f"Error processing sample data: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/research/stake")
+def stake_replay():
+    report = load_stake_report()
+    if not report:
+        raise HTTPException(status_code=404, detail="Run python -m src.evaluation.stake to generate the report.")
+    return report
 
 
 @app.get("/api/benchmark")

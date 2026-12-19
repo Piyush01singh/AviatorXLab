@@ -1,4 +1,3 @@
-from copy import deepcopy
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -185,6 +184,52 @@ class ModelRegistry:
 registry = ModelRegistry()
 
 
+def approved_version():
+    try:
+        return json.loads(Path("models/approved_version.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"active_version": "fallback", "champion_model": "Fixed baseline"}
+
+
+def forecast_summary(predictions, meta, weights=None):
+    """Use the same model, thresholds and weighting for CSV and streaming forecasts."""
+    baseline = {f"{th}x": round(0.97 / th, 4) for th in THRESHOLDS}
+    complete = {name: values for name, values in predictions.items()
+                if all(k in values and 0 <= values[k] <= 1 for k in THRESHOLD_KEYS)}
+    weights = weights or {}
+    available = {name: float(w) for name, w in zip(weights.get("model_names", []), weights.get("weights", []))
+                 if name in complete and np.isfinite(w) and w > 0}
+    consensus, lower, upper, ensemble = {}, {}, {}, {}
+    for key in THRESHOLD_KEYS:
+        values = [v[key] for v in complete.values()]
+        if values:
+            consensus[key] = round(float(np.mean(values)), 4)
+            lower[key], upper[key] = min(values), max(values)
+            ensemble[key] = (round(sum(complete[n][key] * w for n, w in available.items())
+                                   / sum(available.values()), 4) if available else consensus[key])
+
+    name = meta.get("champion_model", "Fixed baseline")
+    if "baseline" in name.lower():
+        selected = baseline
+    elif name in complete:
+        selected = complete[name]
+    elif ensemble and ("blend" in name.lower() or "ensemble" in name.lower()):
+        selected = ensemble
+    else:
+        name, selected = "Fixed baseline", baseline
+    probs = enforce_probability_monotonicity(selected)
+    return {
+        "selected_model": name, "champion_model": name,
+        "model_version": meta.get("active_version", "fallback"),
+        "probabilities": probs, "selected_forecast": probs,
+        "headline_p2x": probs["2.0x"], "predicted_prob_2x": probs["2.0x"], "display_prob_2x": probs["2.0x"],
+        "is_calibrated": False, "calibration_status": "Uncalibrated (no post-processing applied)",
+        "ensemble_probability": ensemble, "theoretical_probability": baseline,
+        "consensus_mean": consensus, "consensus_min": lower, "consensus_max": upper,
+        "disclaimer": "Threshold probabilities are estimates. They cannot identify the next outcome.",
+    }
+
+
 def process_round_records(df_raw: pd.DataFrame, filename: str = "uploaded_file.csv") -> Dict[str, Any]:
     """Validate, clean, build features, and generate predictions for uploaded crash game rounds.
 
@@ -275,83 +320,7 @@ def process_round_records(df_raw: pd.DataFrame, filename: str = "uploaded_file.c
     # Execute inference on the 6 existing models
     model_predictions = registry.run_inference(X)
 
-    # Compute Ensemble Consensus & Model Statistics for the Next Round
-    ensemble_probs: Dict[str, float] = {}
-    consensus_mean: Dict[str, float] = {}
-    consensus_min: Dict[str, float] = {}
-    consensus_max: Dict[str, float] = {}
-
-    # Theoretical fair probabilities under memoryless crash process with 97% RTP (RTP / multiplier)
-    theoretical_probs = {
-        "1.5x": round(0.97 / 1.5, 4),
-        "2.0x": round(0.97 / 2.0, 4),
-        "3.0x": round(0.97 / 3.0, 4),
-        "5.0x": round(0.97 / 5.0, 4),
-        "10.0x": round(0.97 / 10.0, 4),
-    }
-
-    for th_key in THRESHOLD_KEYS:
-        vals = [
-            model_predictions[m][th_key]
-            for m in ["Logistic Regression", "Random Forest", "XGBoost", "MLP", "LSTM", "GRU"]
-            if th_key in model_predictions.get(m, {})
-        ]
-        if vals:
-            consensus_mean[th_key] = round(float(np.mean(vals)), 4)
-            consensus_min[th_key] = round(float(np.min(vals)), 4)
-            consensus_max[th_key] = round(float(np.max(vals)), 4)
-
-            # Check if weighted blend ensemble weights are available
-            if registry.ensemble_weights:
-                ens_names = registry.ensemble_weights.get("model_names", [])
-                ens_w = registry.ensemble_weights.get("weights", [])
-                weighted_sum = 0.0
-                total_w = 0.0
-                for name, w in zip(ens_names, ens_w):
-                    if name in model_predictions and th_key in model_predictions[name]:
-                        weighted_sum += float(w) * model_predictions[name][th_key]
-                        total_w += float(w)
-                if total_w > 0:
-                    ensemble_probs[th_key] = round(weighted_sum / total_w, 4)
-                else:
-                    ensemble_probs[th_key] = consensus_mean[th_key]
-            else:
-                ensemble_probs[th_key] = consensus_mean[th_key]
-
-        # Determine authoritative champion and forecast
-        app_file = Path("models/approved_version.json")
-        approved_meta = {}
-        if app_file.exists():
-            try:
-                with open(app_file, "r", encoding="utf-8") as f:
-                    approved_meta = json.load(f)
-            except Exception:
-                pass
-        champion_model_name = approved_meta.get("champion_model", "Approved Incumbent Ensemble")
-        active_version = approved_meta.get("active_version", "v1.0.0_initial")
-
-        champ_lower = champion_model_name.lower()
-        if "baseline" in champ_lower:
-            selected_raw = deepcopy(theoretical_probs)
-        elif "ensemble" in champ_lower or "blend" in champ_lower:
-            selected_raw = deepcopy(ensemble_probs if ensemble_probs else theoretical_probs)
-        elif champion_model_name in model_predictions and model_predictions[champion_model_name]:
-            selected_raw = deepcopy(model_predictions[champion_model_name])
-        else:
-            selected_raw = deepcopy(ensemble_probs if ensemble_probs else theoretical_probs)
-
-        final_probabilities = enforce_probability_monotonicity(selected_raw)
-
-        cal_dir = Path("models/calibrators")
-        has_calibrator_files = cal_dir.exists() and any(cal_dir.glob("*.joblib"))
-        is_calibrated = bool("baseline" not in champ_lower and has_calibrator_files)
-        calibration_status = (
-            "Well-Calibrated (Platt/Isotonic verified)"
-            if is_calibrated
-            else "Uncalibrated Baseline / Empirical"
-        )
-
-        headline_p2x = round(float(final_probabilities["2.0x"]), 4)
+    forecast = forecast_summary(model_predictions, approved_version(), registry.ensemble_weights)
 
     # Recent rounds summary (last 15 rounds)
     recent_rounds = []
@@ -414,22 +383,7 @@ def process_round_records(df_raw: pd.DataFrame, filename: str = "uploaded_file.c
         "next_round_prediction": {
             "round_id": next_rid_val,
             "target_round_id": next_rid_val,
-            "selected_model": champion_model_name,
-            "champion_model": champion_model_name,
-            "model_version": active_version,
-            "probabilities": final_probabilities,
-            "selected_forecast": final_probabilities,
-            "headline_p2x": headline_p2x,
-            "predicted_prob_2x": headline_p2x,
-            "display_prob_2x": headline_p2x,
-            "is_calibrated": is_calibrated,
-            "calibration_status": calibration_status,
-            "ensemble_probability": ensemble_probs,
-            "consensus_mean": consensus_mean,
-            "consensus_min": consensus_min,
-            "consensus_max": consensus_max,
-            "theoretical_probability": theoretical_probs,
-            "disclaimer": "Model estimates are statistical bounds derived from historical distributions and do not guarantee future round outcomes. Aviator PRNG rounds exhibit zero out-of-sample predictability (ROC-AUC ~ 0.500).",
+            **forecast,
         },
         "model_predictions": model_predictions,
         "model_comparison": comparison_table,
@@ -442,54 +396,21 @@ def process_round_records(df_raw: pd.DataFrame, filename: str = "uploaded_file.c
     }
 
 
+def load_stake_report():
+    path = Path("results/reports/stake_replay.json")
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def load_benchmark_comparison_table() -> List[Dict[str, Any]]:
-    """Load benchmark comparison table from the official out-of-sample research reports."""
-    # Preferred file: Betika out-of-sample benchmark (target >= 2.0x)
-    expanded_path = Path("results/reports/expanded_real_data_model_comparison.csv")
-    synth_path = Path("results/reports/model_comparison.csv")
-
-    table = []
-    if expanded_path.exists():
-        df = pd.read_csv(expanded_path)
-        # Filter for 2.0x threshold
-        df_2x = df[df["threshold"] == "2.0x"]
-        if not df_2x.empty:
-            for _, r in df_2x.iterrows():
-                m_name = str(r["model"])
-                table.append({
-                    "model": m_name,
-                    "roc_auc": round(float(r["roc_auc"]), 4),
-                    "brier_score": round(float(r["brier_score"]), 4),
-                    "log_loss": round(float(r["log_loss"]), 4),
-                    "is_strongest": m_name == "Random Forest" or "Random Forest" in m_name,
-                    "category": "Baseline" if "Baseline" in m_name else "ML Architecture",
-                })
-            return table
-
-    if synth_path.exists():
-        df = pd.read_csv(synth_path)
-        df_2x = df[df["threshold"] == "2.0x"]
-        if not df_2x.empty:
-            # Sort by highest roc_auc
-            best_roc = df_2x["roc_auc"].max()
-            for _, r in df_2x.iterrows():
-                table.append({
-                    "model": str(r["model"]),
-                    "roc_auc": round(float(r["roc_auc"]), 4),
-                    "brier_score": round(float(r["brier_score"]), 4),
-                    "log_loss": round(float(r["log_loss"]), 4),
-                    "is_strongest": float(r["roc_auc"]) == best_roc,
-                    "category": "Baseline" if "Baseline" in str(r["model"]) else "ML Architecture",
-                })
-            return table
-
-    # Fallback to research paper documented Betika benchmark constants
-    return [
-        {"model": "Historical Baseline", "roc_auc": 0.5000, "brier_score": 0.2498, "log_loss": 0.6928, "is_strongest": False, "category": "Baseline"},
-        {"model": "Random Forest", "roc_auc": 0.5069, "brier_score": 0.2499, "log_loss": 0.6929, "is_strongest": True, "category": "ML Architecture"},
-        {"model": "PyTorch LSTM", "roc_auc": 0.5064, "brier_score": 0.2509, "log_loss": 0.6949, "is_strongest": False, "category": "ML Architecture"},
-        {"model": "XGBoost", "roc_auc": 0.5042, "brier_score": 0.2499, "log_loss": 0.6930, "is_strongest": False, "category": "ML Architecture"},
-        {"model": "PyTorch MLP", "roc_auc": 0.5036, "brier_score": 0.2499, "log_loss": 0.6930, "is_strongest": False, "category": "ML Architecture"},
-        {"model": "Logistic Regression", "roc_auc": 0.5031, "brier_score": 0.2500, "log_loss": 0.6931, "is_strongest": False, "category": "ML Architecture"},
-        {"model": "PyTorch GRU", "roc_auc": 0.4988, "brier_score": 0.2506, "log_loss": 0.6943, "is_strongest": False, "category": "ML Architecture"},
-    ]
+    """Compare actual held-out 2x scores from one session only."""
+    report = load_stake_report()
+    if not report:
+        return []
+    rows = {name: scores["2.0x"] for name, scores in report["scores"].items()}
+    best = max((v["auc"] for v in rows.values() if v["auc"] is not None), default=None)
+    return [{"model": name, "roc_auc": row["auc"], "brier_score": row["brier"],
+             "log_loss": row["log_loss"], "is_strongest": best is not None and row["auc"] == best,
+             "category": "Baseline" if name == "Fixed baseline" else "Model"}
+            for name, row in rows.items()]

@@ -5,7 +5,7 @@ from src.evaluation.stake import SESSION, evaluate, expanding_rates, load_sessio
 
 
 def test_replay_respects_time_and_never_fits_on_holdout():
-    rows, rejected = load_session(Path("data/live"), SESSION)
+    rows, rejected = load_session(Path("archive"), SESSION)
     assert len(rows) == 850
     assert rejected == {"quarantine": 1}
     assert all(r[0] != 8049992 for r in rows)
