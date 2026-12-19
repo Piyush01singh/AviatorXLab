@@ -709,6 +709,7 @@ class LiveManager:
         cutoff_ts = datetime.now(timezone.utc).isoformat()
         self.active_prediction = {
             **forecast,
+            "xgb_fingerprint": registry.xgb_fingerprint,
             "round_id": next_id, "target_round_id": next_id,
             "prediction_timestamp": cutoff_ts, "available_data_cutoff_ts": cutoff_ts,
             "monotonicity_enforced": True, "historical_baseline_probabilities": theoretical_probs,
@@ -744,6 +745,7 @@ class LiveManager:
                     shadow_candidate_weights=shadow_learner.candidate_weights,
                     selected_forecast=pred["probabilities"], selected_model_name=pred["champion_model"],
                     model_version=pred["model_version"], input_feature_hash=feature_hash,
+                    xgb_fingerprint=pred.get("xgb_fingerprint"),
                 )
                 pre_hash = entry["pre_round_hash"]
             except Exception as exc:

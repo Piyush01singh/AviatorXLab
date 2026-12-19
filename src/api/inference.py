@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -60,6 +61,10 @@ class ModelRegistry:
                 self.rf_models[th] = RandomForestThresholdClassifier.load(str(p))
 
         # 3. XGBoost
+        fingerprint = hashlib.sha256()
+        for path in sorted(self.models_dir.glob("xgb_thresh_*.joblib")):
+            fingerprint.update(path.read_bytes())
+        self.xgb_fingerprint = fingerprint.hexdigest()
         for th in THRESHOLDS:
             p = self.models_dir / f"xgb_thresh_{th}x.joblib"
             if p.exists():

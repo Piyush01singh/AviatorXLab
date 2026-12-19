@@ -13,9 +13,39 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from src.evaluation.stake import SESSION, load_session
+from src.collector.verifier import REQUIRED_MODELS, REQUIRED_THRESHOLDS
 
 BASE = 0.485
 WARMUP = 32
+FINGERPRINT = "771a24642a107eb565dc06c1e11d8fc9d84f4581d68220da4698f04c79c8bbc1"
+TARGET = 10_000
+
+
+def prospective(directory):
+    rows, excluded = [], {}
+    if (directory / "stake_collected_rounds.jsonl").exists():
+        rows, excluded = load_session(directory, None, fingerprint=FINGERPRINT, after=8050394)
+    return {**paired_test(rows), "excluded": excluded}
+
+
+def paired_test(rows):
+    """Keep interim scores sealed until the predeclared sample is complete."""
+    progress = {"count": min(len(rows), TARGET), "target": TARGET, "passed": None}
+    if len(rows) < TARGET:
+        return progress
+    sample = rows[:TARGET]
+    y = np.array([r[2] >= 2 for r in sample], dtype=float)
+    i, j = REQUIRED_MODELS.index("XGBoost"), REQUIRED_THRESHOLDS.index("2.0x")
+    p = np.array([r[3][i, j] for r in sample])
+    challenger = scores(y, p)
+    baseline = scores(y, np.full(TARGET, BASE))
+    # Resample adjacent groups to preserve short-range dependence.
+    blocks = np.where(p >= .5, 2 * y - 1, 0).reshape(-1, 10).mean(axis=1)
+    draws = np.random.default_rng(42).choice(blocks, (2000, len(blocks)))
+    interval = np.quantile(draws.mean(axis=1), [.025, .975]).tolist()
+    return {**progress, "challenger": challenger, "baseline": baseline,
+            "gain_interval": interval,
+            "passed": interval[0] > 0 and challenger["brier"] < baseline["brier"]}
 
 
 def lag_features(values):

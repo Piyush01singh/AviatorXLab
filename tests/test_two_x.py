@@ -1,7 +1,15 @@
 import numpy as np
 import pytest
 
-from src.evaluation.two_x import blend, rolling_predictions, scores
+from src.evaluation.two_x import TARGET, blend, paired_test, prospective, rolling_predictions, scores
+
+
+def test_future_test_is_sealed_and_stops_at_target(tmp_path):
+    assert prospective(tmp_path)["count"] == 0
+    row = (1, None, 2.0, np.full((6, 5), .6))
+    assert paired_test([row] * (TARGET - 1))["passed"] is None
+    assert paired_test([row] * TARGET + [None])["passed"]
+    assert not paired_test([(1, None, 1.99, row[3])] * TARGET)["passed"]
 
 
 def test_forecasts_ignore_current_and_future_outcomes():

@@ -45,12 +45,16 @@ def verified_payload(index, key, digest, rid):
     return payload
 
 
-def load_session(directory, session):
+def load_session(directory, session, *, fingerprint=None, after=0):
     """Require matching, time-ordered forecast and outcome records. Fail closed."""
     rows = [r for r in records(directory / "stake_collected_rounds.jsonl")
-            if r.get("session_id") == session]
+            if (r.get("session_id") == session if session is not None else
+                str(r.get("session_id")).startswith("stake_session_") and int(r["round_id"]) > after)]
+    if not rows:
+        return [], {}
+    quarantine_path = directory / "quarantine_rounds.jsonl"
     quarantine = {str(r.get("round_id", r.get("record", {}).get("round_id")))
-                  for r in records(directory / "quarantine_rounds.jsonl")}
+                  for r in records(quarantine_path)} if quarantine_path.exists() else set()
     counts = Counter(str(r["round_id"]) for r in rows)
     ledger = {}
     written = {}
@@ -72,6 +76,9 @@ def load_session(directory, session):
         try:
             checksum = compute_sha256({k: v for k, v in r.items() if k not in ("checksum", "record_hash")})
             pre = verified_payload(ledger, "pre_round_hash", r["pre_round_hash"], rid)
+            if fingerprint and pre.get("xgb_fingerprint") != fingerprint:
+                rejected["different_checkpoint"] += 1
+                continue
             outcome = verified_payload(ledger, "resolution_hash", r["resolution_hash"], rid)
             multiplier = float(r["multiplier"])
             if not (r["validation_status"] == "VALID" and not r.get("quarantine_reasons")

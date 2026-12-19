@@ -93,6 +93,7 @@ class PredictionLedger:
         dataset_version: str = "dataset_v001",
         preprocessing_version: str = "cleaner_v001",
         input_feature_hash: Optional[str] = None,
+        xgb_fingerprint: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Persist an immutable pre-round prediction record BEFORE round outcome is revealed."""
         r_key = str(round_id)
@@ -103,6 +104,7 @@ class PredictionLedger:
             # Verify exact content match
             if (existing.get("selected_forecast") != (selected_forecast or incumbent_ensemble_probs)
                     or existing.get("model_predictions") != model_predictions
+                    or existing.get("xgb_fingerprint") != xgb_fingerprint
                     or existing.get("source_provenance") != source_provenance
                     or "resolution" in self._records[r_key]):
                 raise ImmutabilityViolationError(
@@ -120,6 +122,7 @@ class PredictionLedger:
                 "available_data_cutoff_ts": event_timestamps.get("available_data_cutoff_ts", datetime.now(timezone.utc).isoformat()),
             },
             "model_version": model_version,
+            "xgb_fingerprint": xgb_fingerprint,
             "feature_version": feature_version,
             "dataset_version": dataset_version,
             "preprocessing_version": preprocessing_version,
