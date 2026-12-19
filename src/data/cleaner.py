@@ -30,9 +30,9 @@ class DataCleaner:
 
         # 1. Parse timestamps
         try:
-            df_clean["timestamp"] = pd.to_datetime(df_clean["timestamp"], format="ISO8601")
+            df_clean["timestamp"] = pd.to_datetime(df_clean["timestamp"], format="ISO8601", utc=True).dt.tz_localize(None)
         except Exception:
-            df_clean["timestamp"] = pd.to_datetime(df_clean["timestamp"], errors="coerce")
+            df_clean["timestamp"] = pd.to_datetime(df_clean["timestamp"], errors="coerce", utc=True, format="mixed").dt.tz_localize(None)
         invalid_ts_count = int(df_clean["timestamp"].isnull().sum())
         df_clean = df_clean.dropna(subset=["timestamp"])
 

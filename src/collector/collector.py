@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.collector.ledger import ledger
-from src.collector.verifier import REQUIRED_MODELS, REQUIRED_THRESHOLDS, collection_supervisor
+from src.collector.verifier import REQUIRED_MODELS, REQUIRED_THRESHOLDS, CollectionQualitySupervisor
 from src.utils.logging import get_logger
 
 logger = get_logger("stake_collector")
@@ -51,6 +51,7 @@ class StakeDataCollector:
         self.jsonl_path = Path(jsonl_path)
         self.csv_path = Path(csv_path)
         self.sessions_dir = Path(sessions_dir)
+        self.supervisor = CollectionQualitySupervisor(str(self.jsonl_path.with_name("quarantine_rounds.jsonl")))
 
         self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -209,6 +210,7 @@ class StakeDataCollector:
         self.session_rejected_count = 0
         self.session_duplicate_count = 0
         self.session_seen_round_ids = set()
+        self.supervisor.reset_counters()
         self.connection_gaps_count = 0
         self.connection_gap_seconds = 0.0
 
@@ -341,7 +343,7 @@ class StakeDataCollector:
 
         # 3. Deterministic verification audit
         try:
-            audit_rep = collection_supervisor.audit_dataset(frozen_jsonl_path if frozen_jsonl_path.exists() else session_records)
+            audit_rep = self.supervisor.audit_dataset(frozen_jsonl_path if frozen_jsonl_path.exists() else session_records)
             audit_rep["finalization_reason"] = reason
             audit_rep["session_id"] = session_id
             self.validation_report = audit_rep
@@ -456,7 +458,7 @@ class StakeDataCollector:
         )
 
         # 4. Continuous validation check
-        is_valid, v_status, v_reasons = collection_supervisor.verify_round_record(record, is_live_ingest=True)
+        is_valid, v_status, v_reasons = self.supervisor.verify_round_record(record, is_live_ingest=True)
         record["validation_status"] = v_status
         record["quarantine_reasons"] = v_reasons
 
@@ -799,7 +801,7 @@ class StakeDataCollector:
         if self.is_active:
             self._check_timer_and_limits()
 
-        supervisor_summary = collection_supervisor.get_quality_summary()
+        supervisor_summary = self.supervisor.get_quality_summary()
 
         return {
             "is_active": self.is_active,

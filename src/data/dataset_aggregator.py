@@ -96,7 +96,7 @@ class DatasetAggregator:
                 "path": str(self.historical_file),
                 "type": "csv",
                 "source": "approved_historical",
-                "provenance": "Provably Fair Stake Historical Archive",
+                "provenance": "Historical 22bet archive",
             })
 
         # 2. Frozen overnight sessions in sessions_dir
@@ -262,14 +262,16 @@ class DatasetAggregator:
 
                 # Timestamp
                 ts = rec.get("timestamp") or rec.get("source_timestamp") or rec.get("event_timestamp")
-                if ts:
-                    f_timestamps.append(str(ts))
+                if not ts or not parse_iso_timestamp(ts):
+                    f_rejected += 1
+                    continue
+                f_timestamps.append(str(ts))
 
                 # Normalize standard minimal fields for training
                 clean_rec = {
                     "round_id": int(r_id) if str(r_id).isdigit() else r_id,
                     "multiplier": round(m_float, 2),
-                    "timestamp": str(ts) if ts else datetime.now(timezone.utc).isoformat(),
+                    "timestamp": str(ts),
                     "source": s_source or src_label,
                     "origin_file": file_path.name,
                     "raw_record": rec,
@@ -283,7 +285,7 @@ class DatasetAggregator:
                     res_hash = prov.get("resolution_hash") or rec.get("resolution_hash")
 
                     # If marked VALID in file, verify hashes aren't empty strings
-                    if pre_hash == "" and res_hash == "":
+                    if not pre_hash or not res_hash or src_meta.get("validation_report_status") is False:
                         # Legacy unhashed record: reject from training per Requirement 3
                         f_rejected += 1
                         continue
@@ -373,7 +375,7 @@ class DatasetAggregator:
                 for r in canonical_records
             ])
             # Strict chronological sort
-            df_final["parsed_dt"] = pd.to_datetime(df_final["timestamp"], utc=True, errors="coerce")
+            df_final["parsed_dt"] = pd.to_datetime(df_final["timestamp"], format="ISO8601", utc=True, errors="coerce")
             df_final = df_final.sort_values(by=["parsed_dt", "round_id"]).drop(columns=["parsed_dt"]).reset_index(drop=True)
         else:
             df_final = pd.DataFrame(columns=["round_id", "multiplier", "timestamp"])

@@ -107,7 +107,7 @@ class OvernightTrainingPipeline:
                 "active_version": "v1.0.0_initial",
                 "active_checkpoint_path": str(self.models_dir),
                 "promoted_at": datetime.now(timezone.utc).isoformat(),
-                "champion_model": "Approved Incumbent Ensemble",
+                "champion_model": "Fixed baseline",
                 "rollback_version": None,
                 "rollback_checkpoint_path": None,
             }
@@ -253,7 +253,7 @@ class OvernightTrainingPipeline:
                     "reason": reason,
                     "pipeline_tag": tag,
                     "execution_duration_sec": round(time.time() - start_time, 2),
-                    "champion_model": "Approved Incumbent Ensemble",
+                    "champion_model": "Fixed baseline",
                     "checkpoint_directory": str(checkpoint_dir),
                     "candidate_ensemble_weights": {},
                 }
@@ -280,7 +280,7 @@ class OvernightTrainingPipeline:
 
             # Preprocessing: StandardScaler fitted ONLY on X_train (Leakage Prevention)
             scaler = StandardScaler()
-            scaler.fit(X_train.values)
+            scaler.fit(X_train.iloc[:int(len(X_train) * 0.85)].values)
             joblib.dump(scaler, checkpoint_dir / "feature_scaler.joblib")
 
             # Step 3: Retrain All 6 Classical & Deep ML Models
@@ -309,12 +309,18 @@ class OvernightTrainingPipeline:
                 rf_models[th] = clf
             candidate_models["Random Forest"] = rf_models
 
+            # Reserve the end of the training block for early stopping. Calibration
+            # and ensemble validation must both follow all model tuning.
+            stop = int(len(X_train) * 0.85)
+            X_fit, X_stop = X_train.iloc[:stop], X_train.iloc[stop:]
+            y_fit, y_stop = y_train.iloc[:stop], y_train.iloc[stop:]
+
             # 3.3 XGBoost
             xgb_models = {}
             for th in THRESHOLDS:
                 col = THRESHOLD_COLUMN_MAP[th]
                 clf = XGBoostThresholdClassifier(n_estimators=60, max_depth=3, learning_rate=0.05).fit(
-                    X_train, y_train[col], eval_set=[(X_val, y_val[col])]
+                    X_fit, y_fit[col], eval_set=[(X_stop, y_stop[col])]
                 )
                 clf.save(str(checkpoint_dir / f"xgb_thresh_{th}x.joblib"))
                 xgb_models[th] = clf
@@ -322,7 +328,7 @@ class OvernightTrainingPipeline:
 
             # 3.4 MLP Classifier
             mlp_clf = MLPThresholdClassifier(hidden_dims=[48, 24], dropout=0.2, epochs=25, batch_size=64).fit(
-                X_train, y_train, eval_set=(X_val, y_val)
+                X_fit, y_fit, eval_set=(X_stop, y_stop)
             )
             mlp_clf.save(str(checkpoint_dir / "mlp_model.joblib"))
             candidate_models["MLP"] = mlp_clf
@@ -334,8 +340,8 @@ class OvernightTrainingPipeline:
             X_test_sc = scaler.transform(X_test.values).astype(np.float32)
 
             seq_len = 10
-            X_tr_s, y_tr_s = create_sequence_windows(X_train_sc, y_train.values.astype(np.float32), seq_len)
-            X_vl_s, y_vl_s = create_sequence_windows(X_val_sc, y_val.values.astype(np.float32), seq_len)
+            X_tr_s, y_tr_s = create_sequence_windows(X_train_sc[:stop], y_fit.values.astype(np.float32), seq_len)
+            X_vl_s, y_vl_s = create_sequence_windows(X_train_sc[stop-seq_len:], y_train.values[stop-seq_len:].astype(np.float32), seq_len)
 
             lstm_clf = LSTMThresholdClassifier(sequence_length=seq_len, hidden_size=32, num_layers=1, dropout=0.1, epochs=15, batch_size=64).fit(
                 X_tr_s, y_tr_s, eval_set=(X_vl_s, y_vl_s)
@@ -381,131 +387,73 @@ class OvernightTrainingPipeline:
             self.job_logs.append("Optimizing candidate ensemble blend weights on Validation partition...")
             logger.info("[Overnight Pipeline] Optimizing candidate ensemble blend weights on Validation split...")
 
-            val_preds_2x = []
-            for m_name in ["Logistic Regression", "Random Forest", "XGBoost", "MLP", "LSTM", "GRU"]:
-                if m_name == "Logistic Regression":
-                    p = log_models[2.0].predict_proba(X_val)[:, 1]
-                elif m_name == "Random Forest":
-                    p = rf_models[2.0].predict_proba(X_val)[:, 1]
-                elif m_name == "XGBoost":
-                    p = xgb_models[2.0].predict_proba(X_val)[:, 1]
-                elif m_name == "MLP":
-                    p = mlp_clf.predict_proba(X_val)[:, 1]
-                elif m_name == "LSTM":
-                    concat_val = np.vstack([X_cal_sc[-seq_len:], X_val_sc])
-                    X_val_window, _ = create_sequence_windows(concat_val, np.zeros((len(concat_val), 5)), seq_len)
-                    p = lstm_clf.predict_proba(X_val_window)[:, 1]
-                elif m_name == "GRU":
-                    concat_val = np.vstack([X_cal_sc[-seq_len:], X_val_sc])
-                    X_val_window, _ = create_sequence_windows(concat_val, np.zeros((len(concat_val), 5)), seq_len)
-                    p = gru_clf.predict_proba(X_val_window)[:, 1]
-                val_preds_2x.append(p)
+            def predict_block(block, scaled, previous):
+                # Match production projection BEFORE blending or scoring each model.
+                sequence = np.vstack([previous[-seq_len:], scaled])
+                windows, _ = create_sequence_windows(sequence, np.zeros(len(sequence)), seq_len)
+                matrices = {
+                    name: np.column_stack([models[th].predict_proba(block)[:, 1] for th in THRESHOLDS])
+                    for name, models in (("Logistic Regression", log_models),
+                                         ("Random Forest", rf_models), ("XGBoost", xgb_models))
+                }
+                matrices.update(MLP=mlp_clf.predict_proba(block), LSTM=lstm_clf.predict_proba(windows),
+                                GRU=gru_clf.predict_proba(windows))
+                for name, matrix in matrices.items():
+                    matrices[name] = np.array([
+                        list(enforce_probability_monotonicity(dict(zip(THRESHOLD_KEYS, row))).values())
+                        for row in matrix
+                    ])
+                return matrices
 
-            y_val_2x = y_val["target_2x"].values
-            candidate_ensemble = WeightedBlendEnsemble(model_names=["Logistic Regression", "Random Forest", "XGBoost", "MLP", "LSTM", "GRU"])
-            candidate_ensemble.fit_weights(y_val_2x, val_preds_2x, criterion="brier")
+            validation = predict_block(X_val, X_val_sc, X_cal_sc)
+            candidate_ensemble = WeightedBlendEnsemble(model_names=list(validation))
+            candidate_ensemble.fit_weights(y_val.to_numpy().ravel(),
+                                           [p.ravel() for p in validation.values()], criterion="brier")
             candidate_ensemble.save(str(checkpoint_dir / "ensemble_weighted_blend.joblib"))
 
-            # Step 6: Untouched Future Test Evaluation across ALL 5 Thresholds
+            def add_blend(predictions):
+                predictions["Candidate Weighted Ensemble"] = np.round(
+                    np.stack(list(predictions.values()), axis=-1) @ candidate_ensemble.weights, 4)
+
+            add_blend(validation)
+            validation_loss = {name: float(np.mean((matrix - y_val.to_numpy()) ** 2))
+                               for name, matrix in validation.items()}
+            nominee = min(validation_loss, key=validation_loss.get)
+
+            # Lock the nominee before accessing future labels. Compare against
+            # the actual fixed forecast used in production, not an in-sample rate.
             self.job_progress = 0.85
             self.job_stage = "untouched_test_evaluation"
-            self.job_logs.append("Evaluating all candidates against untouched future test split...")
-            logger.info(f"[Overnight Pipeline] Evaluating candidate models on Untouched Test Split (N={len(X_test)})...")
-
-            y_test_dict = {
-                f"{th}x": y_test[THRESHOLD_COLUMN_MAP[th]].values
-                for th in THRESHOLDS
-            }
-
-            concat_test = np.vstack([X_val_sc[-seq_len:], X_test_sc])
-            X_test_window, _ = create_sequence_windows(concat_test, np.zeros((len(concat_test), 5)), seq_len)
-
-            test_predictions: Dict[str, Dict[str, np.ndarray]] = {}
-
-            # Historical baseline
-            hist_preds = {}
-            for th in THRESHOLDS:
-                p_val = float(np.mean(y_train[THRESHOLD_COLUMN_MAP[th]]))
-                hist_preds[f"{th}x"] = np.full(len(X_test), p_val)
-            test_predictions["Historical Baseline"] = hist_preds
-
-            # Logistic
-            log_preds = {
-                f"{th}x": log_models[th].predict_proba(X_test)[:, 1]
-                for th in THRESHOLDS
-            }
-            test_predictions["Logistic Regression"] = log_preds
-
-            # Random Forest
-            rf_preds = {
-                f"{th}x": rf_models[th].predict_proba(X_test)[:, 1]
-                for th in THRESHOLDS
-            }
-            test_predictions["Random Forest"] = rf_preds
-
-            # XGBoost
-            xgb_preds = {
-                f"{th}x": xgb_models[th].predict_proba(X_test)[:, 1]
-                for th in THRESHOLDS
-            }
-            test_predictions["XGBoost"] = xgb_preds
-
-            # MLP
-            mlp_all = mlp_clf.predict_proba(X_test)
-            mlp_preds = {
-                f"{th}x": mlp_all[:, idx]
-                for idx, th in enumerate(THRESHOLDS)
-            }
-            test_predictions["MLP"] = mlp_preds
-
-            # LSTM
-            lstm_all = lstm_clf.predict_proba(X_test_window)
-            lstm_preds = {
-                f"{th}x": lstm_all[:, idx]
-                for idx, th in enumerate(THRESHOLDS)
-            }
-            test_predictions["LSTM"] = lstm_preds
-
-            # GRU
-            gru_all = gru_clf.predict_proba(X_test_window)
-            gru_preds = {
-                f"{th}x": gru_all[:, idx]
-                for idx, th in enumerate(THRESHOLDS)
-            }
-            test_predictions["GRU"] = gru_preds
-
-            # Candidate Ensemble Blend
-            ens_preds = {}
-            for th_key in THRESHOLD_KEYS:
-                stack = [
-                    test_predictions[m][th_key]
-                    for m in candidate_ensemble.model_names
-                ]
-                ens_preds[th_key] = candidate_ensemble.predict_proba(stack)
-            test_predictions["Candidate Weighted Ensemble"] = ens_preds
-
-            # Step 7: Champion Selection & Promotion Decision with Multiple Testing Safeguards
+            self.job_logs.append(f"Evaluating validation nominee {nominee} on the final block.")
+            test = predict_block(X_test, X_test_sc, X_val_sc)
+            add_blend(test)
+            baseline = {k: np.full(len(X_test), round(0.97 / th, 4))
+                        for k, th in zip(THRESHOLD_KEYS, THRESHOLDS)}
+            y_test_dict = {k: y_test[THRESHOLD_COLUMN_MAP[th]].values
+                           for k, th in zip(THRESHOLD_KEYS, THRESHOLDS)}
             self.job_progress = 0.92
             self.job_stage = "champion_selection_gates"
-            self.job_logs.append("Executing statistical promotion gates and paired difference tests...")
-
-            # Multiple testing correction (Holm-Bonferroni)
-            num_candidates = len(candidate_models) + 1  # 6 models + ensemble
-            corrected_alpha = 0.05 / max(1, num_candidates)
-
-            selector = ChampionSelector(
-                min_test_rounds=min_test_rounds,
-                alpha_significance=corrected_alpha,
-            )
+            selector = ChampionSelector(min_test_rounds=min_test_rounds, alpha_significance=0.05 / len(test))
             selection_result = selector.select_champion(
-                candidates_predictions=test_predictions,
-                y_true_matrix=y_test_dict,
-                baseline_name="Historical Baseline",
-                incumbent_name="Approved Incumbent Ensemble",
+                candidates_predictions={
+                    "Fixed baseline": baseline,
+                    nominee: dict(zip(THRESHOLD_KEYS, test[nominee].T)),
+                },
+                y_true_matrix=y_test_dict, baseline_name="Fixed baseline", incumbent_name="Fixed baseline",
             )
-
+            selection_result["validation_brier"] = validation_loss
+            selection_result["validation_nominee"] = nominee
             champion_name = selection_result["champion_name"]
             advantage_established = selection_result["advantage_established"]
+
+            # A non-baseline incumbent needs its own paired comparison before replacement.
+            incumbent = json.loads(self.approved_version_file.read_text(encoding="utf-8"))["champion_model"]
+            if "baseline" not in incumbent.lower():
+                advantage_established = False
+                selection_result.update(advantage_established=False, is_fallback=True,
+                                        reason="No paired comparison with active non-baseline model.")
+            if not advantage_established:
+                selection_result["champion_name"] = champion_name = incumbent
 
             # Step 8: Conditional Promotion & Atomicity
             self.job_progress = 0.98
@@ -607,6 +555,7 @@ class OvernightTrainingPipeline:
             "promoted_at": datetime.now(timezone.utc).isoformat(),
             "champion_model": champion_name,
             "rollback_version": prev_version,
+            "rollback_champion_model": current_meta.get("champion_model", "Fixed baseline"),
             "rollback_checkpoint_path": str(archive_dir),
         }
 
@@ -636,6 +585,9 @@ class OvernightTrainingPipeline:
                 if f.is_file() and f.name != self.approved_version_file.name:
                     shutil.copy2(f, self.models_dir / f.name)
 
+        meta["champion_model"] = meta.pop("rollback_champion_model", "Fixed baseline")
+        meta.pop("selection_report", None)
+        meta.pop("comparison_checkpoint_version", None)
         meta["active_version"] = rollback_ver
         meta["active_checkpoint_path"] = rollback_path
         meta["rollback_version"] = None
