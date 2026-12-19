@@ -1,0 +1,691 @@
+{
+  "session": "stake_session_1791929809_6fff1a7c",
+  "excluded": {
+    "quarantine": 1
+  },
+  "sources": {
+    "Stake": {
+      "total": 850,
+      "evaluated": 425,
+      "always_above": 0.48470588235294115,
+      "always_below": 0.5152941176470589,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.5152941176470588,
+          "balanced_accuracy": 0.5,
+          "brier": 0.2497661764705882,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            43,
+            42,
+            46,
+            45,
+            43
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.5152941176470588,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24991802194346224,
+          "auc": 0.4924635368178393,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            43,
+            42,
+            46,
+            45,
+            43
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.5058823529411764,
+          "balanced_accuracy": 0.49850379039765935,
+          "brier": 0.25033479554421223,
+          "auc": 0.4914660637496121,
+          "wins_vs_below": 53,
+          "losses_vs_below": 57,
+          "correct_by_fold": [
+            39,
+            41,
+            47,
+            37,
+            51
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.4894117647058824,
+          "balanced_accuracy": 0.4852595646584209,
+          "brier": 0.2505898574947875,
+          "auc": 0.48031653145365083,
+          "wins_vs_below": 72,
+          "losses_vs_below": 83,
+          "correct_by_fold": [
+            43,
+            35,
+            45,
+            39,
+            46
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.508235294117647,
+          "balanced_accuracy": 0.5071263909207785,
+          "brier": 0.2517443908441881,
+          "auc": 0.5009531409318616,
+          "wins_vs_below": 97,
+          "losses_vs_below": 100,
+          "correct_by_fold": [
+            39,
+            38,
+            51,
+            37,
+            51
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.5270588235294118,
+          "balanced_accuracy": 0.5268320255353105,
+          "brier": 0.2508924429574435,
+          "auc": 0.5144522764552024,
+          "wins_vs_below": 107,
+          "losses_vs_below": 102,
+          "correct_by_fold": [
+            47,
+            35,
+            48,
+            44,
+            50
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.48705882352941177,
+          "balanced_accuracy": 0.477933679123997,
+          "brier": 0.2503814066024579,
+          "auc": 0.47783393181717426,
+          "wins_vs_below": 37,
+          "losses_vs_below": 49,
+          "correct_by_fold": [
+            39,
+            36,
+            45,
+            41,
+            46
+          ]
+        }
+      }
+    },
+    "betgr8": {
+      "total": 100692,
+      "evaluated": 50346,
+      "always_above": 0.4840702339808525,
+      "always_below": 0.5159297660191475,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.5159297660191475,
+          "balanced_accuracy": 0.5,
+          "brier": 0.2497471070194255,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5179,
+            5186,
+            5151,
+            5195,
+            5264
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.5159297660191475,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24974895133182565,
+          "auc": 0.4972564364255486,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5179,
+            5186,
+            5151,
+            5195,
+            5264
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.5159297660191475,
+          "balanced_accuracy": 0.5,
+          "brier": 0.2497451123228247,
+          "auc": 0.5036753262616793,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5179,
+            5186,
+            5151,
+            5195,
+            5264
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.5143010368251698,
+          "balanced_accuracy": 0.5004777526927842,
+          "brier": 0.24975781778419995,
+          "auc": 0.5052950411368313,
+          "wins_vs_below": 1623,
+          "losses_vs_below": 1705,
+          "correct_by_fold": [
+            5174,
+            5143,
+            5161,
+            5234,
+            5181
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.5155722400985182,
+          "balanced_accuracy": 0.499766267904915,
+          "brier": 0.24974178525228874,
+          "auc": 0.5041515585055512,
+          "wins_vs_below": 89,
+          "losses_vs_below": 107,
+          "correct_by_fold": [
+            5181,
+            5173,
+            5150,
+            5190,
+            5263
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.5156119652008104,
+          "balanced_accuracy": 0.49995806246470137,
+          "brier": 0.24974352401924182,
+          "auc": 0.5042514421260473,
+          "wins_vs_below": 210,
+          "losses_vs_below": 226,
+          "correct_by_fold": [
+            5188,
+            5149,
+            5161,
+            5206,
+            5255
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.5158900409168553,
+          "balanced_accuracy": 0.49999444108080776,
+          "brier": 0.2497462391903618,
+          "auc": 0.5033540384248639,
+          "wins_vs_below": 26,
+          "losses_vs_below": 28,
+          "correct_by_fold": [
+            5181,
+            5183,
+            5151,
+            5195,
+            5263
+          ]
+        }
+      },
+      "subsecond_intervals": 12850
+    },
+    "betika": {
+      "total": 100868,
+      "evaluated": 50434,
+      "always_above": 0.4870523852956339,
+      "always_below": 0.5129476147043661,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.5129476147043661,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24983657155886901,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5241,
+            5159,
+            5166,
+            5163,
+            5141
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.5129476147043661,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24983528237514488,
+          "auc": 0.4993728011180626,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5241,
+            5159,
+            5166,
+            5163,
+            5141
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.5129476147043661,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24985695100626903,
+          "auc": 0.49784798961928506,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5241,
+            5159,
+            5166,
+            5163,
+            5141
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.5129079589166039,
+          "balanced_accuracy": 0.5014431224427223,
+          "brier": 0.24987203811930625,
+          "auc": 0.5032825291011065,
+          "wins_vs_below": 1442,
+          "losses_vs_below": 1444,
+          "correct_by_fold": [
+            5237,
+            5170,
+            5173,
+            5149,
+            5139
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.5131260657492961,
+          "balanced_accuracy": 0.5004462566235157,
+          "brier": 0.24984255095895352,
+          "auc": 0.502081723109554,
+          "wins_vs_below": 265,
+          "losses_vs_below": 256,
+          "correct_by_fold": [
+            5257,
+            5146,
+            5164,
+            5169,
+            5143
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.5128088194471984,
+          "balanced_accuracy": 0.5002479972797487,
+          "brier": 0.2498576400958059,
+          "auc": 0.4990841111662303,
+          "wins_vs_below": 373,
+          "losses_vs_below": 380,
+          "correct_by_fold": [
+            5240,
+            5160,
+            5173,
+            5148,
+            5142
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.5129872704921283,
+          "balanced_accuracy": 0.5000437927364327,
+          "brier": 0.249843570436329,
+          "auc": 0.49921096280948796,
+          "wins_vs_below": 5,
+          "losses_vs_below": 3,
+          "correct_by_fold": [
+            5242,
+            5159,
+            5167,
+            5163,
+            5141
+          ]
+        }
+      },
+      "subsecond_intervals": 9900
+    },
+    "odibets": {
+      "total": 113979,
+      "evaluated": 56990,
+      "always_above": 0.488401473942797,
+      "always_below": 0.511598526057203,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.511598526057203,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24987704421828386,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5856,
+            5826,
+            5861,
+            5825,
+            5788
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.511598526057203,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24986687209973968,
+          "auc": 0.5005618043266189,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5856,
+            5826,
+            5861,
+            5825,
+            5788
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.511598526057203,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24990377950231304,
+          "auc": 0.5001654033906384,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5856,
+            5826,
+            5861,
+            5825,
+            5788
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.5105106158975259,
+          "balanced_accuracy": 0.49998014486507547,
+          "brier": 0.24989160256973933,
+          "auc": 0.5030874839548378,
+          "wins_vs_below": 1281,
+          "losses_vs_below": 1343,
+          "correct_by_fold": [
+            5789,
+            5844,
+            5874,
+            5824,
+            5763
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.5112826811721355,
+          "balanced_accuracy": 0.49982163772359023,
+          "brier": 0.24985082459126465,
+          "auc": 0.5043593986241048,
+          "wins_vs_below": 160,
+          "losses_vs_below": 178,
+          "correct_by_fold": [
+            5840,
+            5827,
+            5846,
+            5831,
+            5794
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.510633444463941,
+          "balanced_accuracy": 0.4994388044015293,
+          "brier": 0.2498817913041617,
+          "auc": 0.5033301268146839,
+          "wins_vs_below": 469,
+          "losses_vs_below": 524,
+          "correct_by_fold": [
+            5812,
+            5830,
+            5859,
+            5813,
+            5787
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.5116511668713809,
+          "balanced_accuracy": 0.5000563344630637,
+          "brier": 0.2498645667036289,
+          "auc": 0.5024484167463903,
+          "wins_vs_below": 6,
+          "losses_vs_below": 3,
+          "correct_by_fold": [
+            5856,
+            5826,
+            5860,
+            5824,
+            5793
+          ]
+        }
+      },
+      "subsecond_intervals": 8420
+    },
+    "winpesa": {
+      "total": 104323,
+      "evaluated": 52162,
+      "always_above": 0.48502741459299875,
+      "always_below": 0.5149725854070013,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.5149725854070013,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24977582243778992,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5331,
+            5372,
+            5376,
+            5372,
+            5411
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.5149725854070013,
+          "balanced_accuracy": 0.5,
+          "brier": 0.2497797527635068,
+          "auc": 0.4975597211394912,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5331,
+            5372,
+            5376,
+            5372,
+            5411
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.5149725854070013,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24983685278203335,
+          "auc": 0.4971432520129969,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5331,
+            5372,
+            5376,
+            5372,
+            5411
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.5139756911161382,
+          "balanced_accuracy": 0.49942741160132464,
+          "brier": 0.24984404391504209,
+          "auc": 0.5000792765129811,
+          "wins_vs_below": 344,
+          "losses_vs_below": 396,
+          "correct_by_fold": [
+            5288,
+            5391,
+            5363,
+            5362,
+            5406
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.5146850197461754,
+          "balanced_accuracy": 0.49974722656540843,
+          "brier": 0.24979485216330058,
+          "auc": 0.5010804299710157,
+          "wins_vs_below": 23,
+          "losses_vs_below": 38,
+          "correct_by_fold": [
+            5324,
+            5368,
+            5372,
+            5371,
+            5412
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.5147808749664506,
+          "balanced_accuracy": 0.49983454888593226,
+          "brier": 0.2497893560322068,
+          "auc": 0.5011145518170312,
+          "wins_vs_below": 18,
+          "losses_vs_below": 28,
+          "correct_by_fold": [
+            5325,
+            5368,
+            5379,
+            5369,
+            5411
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.5149725854070013,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24978613216586057,
+          "auc": 0.5007518724748333,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            5331,
+            5372,
+            5376,
+            5372,
+            5411
+          ]
+        }
+      },
+      "subsecond_intervals": 7006
+    },
+    "22bet": {
+      "total": 15962,
+      "evaluated": 7981,
+      "always_above": 0.4861546172158877,
+      "always_below": 0.5138453827841123,
+      "scores": {
+        "Fixed baseline": {
+          "accuracy": 0.5138453827841123,
+          "balanced_accuracy": 0.5,
+          "brier": 0.24980963851647658,
+          "auc": 0.5,
+          "wins_vs_below": 0,
+          "losses_vs_below": 0,
+          "correct_by_fold": [
+            787,
+            814,
+            836,
+            801,
+            863
+          ]
+        },
+        "Source rate": {
+          "accuracy": 0.4861546172158877,
+          "balanced_accuracy": 0.5,
+          "brier": 0.2520482145476076,
+          "auc": 0.5138402878855296,
+          "wins_vs_below": 3880,
+          "losses_vs_below": 4101,
+          "correct_by_fold": [
+            809,
+            782,
+            760,
+            795,
+            734
+          ]
+        },
+        "Markov": {
+          "accuracy": 0.4861546172158877,
+          "balanced_accuracy": 0.5,
+          "brier": 0.25181177301367996,
+          "auc": 0.5075843017921201,
+          "wins_vs_below": 3880,
+          "losses_vs_below": 4101,
+          "correct_by_fold": [
+            809,
+            782,
+            760,
+            795,
+            734
+          ]
+        },
+        "Regularized logistic": {
+          "accuracy": 0.48740759303345443,
+          "balanced_accuracy": 0.4999136494242038,
+          "brier": 0.25200711967119704,
+          "auc": 0.5124707451287969,
+          "wins_vs_below": 3692,
+          "losses_vs_below": 3903,
+          "correct_by_fold": [
+            808,
+            782,
+            758,
+            795,
+            747
+          ]
+        },
+        "Extra Trees": {
+          "accuracy": 0.48602931963413104,
+          "balanced_accuracy": 0.49954474267025645,
+          "brier": 0.2519532699355051,
+          "auc": 0.5153110443266289,
+          "wins_vs_below": 3832,
+          "losses_vs_below": 4054,
+          "correct_by_fold": [
+            809,
+            781,
+            768,
+            796,
+            725
+          ]
+        },
+        "Histogram boosting": {
+          "accuracy": 0.4902894374138579,
+          "balanced_accuracy": 0.5032734032685013,
+          "brier": 0.25203471865197535,
+          "auc": 0.5126118661025598,
+          "wins_vs_below": 3772,
+          "losses_vs_below": 3960,
+          "correct_by_fold": [
+            809,
+            782,
+            783,
+            790,
+            749
+          ]
+        },
+        "Online blend": {
+          "accuracy": 0.5176043102368124,
+          "balanced_accuracy": 0.509178519445848,
+          "brier": 0.24992202644259678,
+          "auc": 0.5103339768776537,
+          "wins_vs_below": 795,
+          "losses_vs_below": 765,
+          "correct_by_fold": [
+            817,
+            814,
+            836,
+            801,
+            863
+          ]
+        }
+      },
+      "subsecond_intervals": 0
+    }
+  }
+}
