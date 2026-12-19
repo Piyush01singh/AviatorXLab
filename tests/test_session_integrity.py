@@ -9,6 +9,8 @@ def test_new_session_does_not_inherit_previous_rounds(tmp_path):
     collector = StakeDataCollector(str(tmp_path / "rows.jsonl"), str(tmp_path / "rows.csv"),
                                    str(tmp_path / "sessions"))
     assert collector.record_genuine_round(round_id=501, multiplier=1.5)
+    assert collector.collected_rounds[0]["backend_monotonic_flying_ts"] is None
+    assert collector.collected_rounds[0]["validation_status"] == "INCOMPLETE"
     collector.start_session(duration_hours=1)
     assert not collector.record_genuine_round(round_id="501", multiplier=2)
     assert not collector.record_genuine_round(round_id=502, multiplier=float("nan"))

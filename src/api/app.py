@@ -1,5 +1,6 @@
 """FastAPI application serving the Aviator ML Research Live Dashboard & CSV API."""
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -81,6 +82,7 @@ async def health_check() -> JSONResponse:
             "models_loaded": registry._is_loaded,
             "models_count": 6,
             "live_connected": live_manager.is_connected,
+            "source_type": live_manager.source_type,
             "live_stage": live_manager.current_stage,
             "bridge_connected": live_manager.bridge_connected,
         }
@@ -450,7 +452,8 @@ async def trigger_overnight_training(request: Request) -> JSONResponse:
         })
 
     min_test = int(body.get("min_test_rounds", 40))
-    res = overnight_pipeline.run_pipeline(
+    res = await asyncio.to_thread(
+        overnight_pipeline.run_pipeline,
         min_test_rounds=min_test,
         confirmed=True,
         force_promotion=False,
@@ -485,6 +488,8 @@ async def get_overnight_training_status() -> JSONResponse:
 async def rollback_model() -> JSONResponse:
     """Roll back active model checkpoint to the previous approved configuration."""
     from src.training.overnight_pipeline import overnight_pipeline
+    if overnight_pipeline.is_training:
+        raise HTTPException(status_code=409, detail="Wait for training to finish before rolling back.")
     res = overnight_pipeline.rollback()
     registry._is_loaded = False
     registry.load_all_models()

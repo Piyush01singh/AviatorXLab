@@ -161,6 +161,15 @@ class CollectionQualitySupervisor:
         receipt_dt = parse_iso_timestamp(receipt_ts_raw)
         flying_dt = parse_iso_timestamp(flying_ts_raw)
 
+        if is_live_ingest and (None in (pred_dt, cutoff_dt, flying_dt, crash_dt)
+                               or record.get("backend_monotonic_prediction_ts") is None
+                               or record.get("backend_monotonic_flying_ts") is None):
+            is_incomplete = True
+            reasons.append("Incomplete pre-round or flight timing.")
+        if cutoff_dt and pred_dt and cutoff_dt > pred_dt:
+            is_rejected = True
+            self.timing_errors += 1
+            reasons.append("Feature cutoff is later than forecast generation.")
         if pred_dt and flying_dt:
             # Prediction must be generated before or at flying transition (no causal inversion)
             if pred_dt > flying_dt:

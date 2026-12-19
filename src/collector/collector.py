@@ -548,8 +548,8 @@ class StakeDataCollector:
         r_str = str(round_id)
         ledger_entry = ledger._records.get(r_str) or ledger._records.get(round_id)
 
-        cutoff_ts = pre.get("available_data_cutoff_ts") or pre.get("permitted_feature_cutoff") or timestamp
-        pred_ts = pre.get("prediction_generation_ts") or pre.get("prediction_timestamp") or timestamp
+        cutoff_ts = pre.get("available_data_cutoff_ts") or pre.get("permitted_feature_cutoff")
+        pred_ts = pre.get("prediction_generation_ts") or pre.get("prediction_timestamp")
 
         pre_hash = (
             pre.get("pre_round_hash")
@@ -573,25 +573,11 @@ class StakeDataCollector:
             or ""
         )
 
-        if not input_hash and model_predictions:
-            input_hash = hashlib.sha256(json.dumps(model_predictions, sort_keys=True, default=str).encode("utf-8")).hexdigest()
-        if not pre_hash and champion_probs:
-            encoded_f = json.dumps({"round_id": round_id, "probs": champion_probs, "cutoff": cutoff_ts}, sort_keys=True).encode("utf-8")
-            pre_hash = hashlib.sha256(encoded_f).hexdigest()
-        if not res_hash:
-            encoded_r = json.dumps({"round_id": round_id, "multiplier": multiplier, "ts": timestamp, "linked_pre_round_hash": pre_hash}, sort_keys=True).encode("utf-8")
-            res_hash = hashlib.sha256(encoded_r).hexdigest()
-
-        # Timestamps and monotonic ordering enforcement
+        # Missing observations must remain missing, never infer flight from the crash.
         crash_mono = time.monotonic()
         pred_mono = pre.get("backend_monotonic_prediction_ts")
-        if pred_mono is None:
-            pred_mono = crash_mono - 15.0
-
-        flying_ts = round_start_flying_ts or pre.get("round_start_flying_ts") or timestamp
+        flying_ts = round_start_flying_ts or pre.get("round_start_flying_ts")
         flying_mono = backend_monotonic_flying_ts or pre.get("backend_monotonic_flying_ts")
-        if flying_mono is None:
-            flying_mono = pred_mono + max(0.5, (crash_mono - pred_mono) * 0.4)
 
         rec = {
             # Identity and provenance
@@ -608,8 +594,8 @@ class StakeDataCollector:
             "prediction_generation_timestamp": pred_ts,
             "permitted_feature_cutoff": cutoff_ts,
             "round_start_flying_ts": flying_ts,
-            "backend_monotonic_prediction_ts": round(float(pred_mono), 4),
-            "backend_monotonic_flying_ts": round(float(flying_mono), 4),
+            "backend_monotonic_prediction_ts": round(float(pred_mono), 4) if pred_mono is not None else None,
+            "backend_monotonic_flying_ts": round(float(flying_mono), 4) if flying_mono is not None else None,
             "backend_monotonic_crash_ts": round(float(crash_mono), 4),
             "feature_version": pre.get("feature_version", "features_v001"),
             "model_version": pre.get("model_version", "v1.0.0_initial"),

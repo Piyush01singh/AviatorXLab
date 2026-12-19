@@ -60,6 +60,7 @@ class LiveManager:
         # Rolling history buffer (minimum 50 rounds required for rolling lag feature windows)
         self.history_records: List[Dict[str, Any]] = []
         self._load_seed_history()
+        self._before_replay = None
 
         # Active pre-round prediction for the current/upcoming round
         self.active_prediction: Optional[Dict[str, Any]] = None
@@ -173,7 +174,7 @@ class LiveManager:
 
     def subscribe(self) -> asyncio.Queue:
         """Register a new frontend client queue for real-time state broadcasts."""
-        q: asyncio.Queue = asyncio.Queue()
+        q: asyncio.Queue = asyncio.Queue(maxsize=16)
         self._subscribers.add(q)
         return q
 
@@ -188,6 +189,8 @@ class LiveManager:
         snapshot = self.get_state_snapshot()
         for q in list(self._subscribers):
             try:
+                if q.full():
+                    q.get_nowait()
                 q.put_nowait(snapshot)
             except Exception:
                 self._subscribers.discard(q)
@@ -393,6 +396,7 @@ class LiveManager:
         return {
             "status": "connected" if self.is_connected else "disconnected",
             "is_live": is_live,
+            "next_round": self.get_next_round_prediction_snapshot(),
             "source_type": self.source_type,
             "current_stage": self.current_stage,
             "current_round_id": self.current_round_id,
@@ -651,8 +655,6 @@ class LiveManager:
             logger.warning("Fewer than 51 history records; skipping feature generation.")
             return
 
-        # Prepare DataFrame of past rounds
-        df_past = pd.DataFrame(self.history_records)
         last_rec = self.history_records[-1]
 
         # Determine next round ID
@@ -758,7 +760,7 @@ class LiveManager:
         """Handle normalized live event according to the exact live prediction flow."""
         if event.event_type == "history" and event.history:
             # Overwrite or extend history
-            if len(event.history) >= 51:
+            if len(event.history) >= 60:
                 self.history_records = event.history[-100:]
                 last = self.history_records[-1]
                 self.latest_multiplier = last["multiplier"]
@@ -896,7 +898,7 @@ class LiveManager:
                         logger.warning("Could not resolve forecast for %s: %s", round_id, exc)
 
                 # Update live shadow learner adaptive candidate weights strictly post-resolution
-                if "model_predictions" in snapshot:
+                if self.source_type == "browser_observer" and "model_predictions" in snapshot:
                     try:
                         shadow_learner.record_round_resolution(
                             round_id=round_id,
@@ -953,7 +955,7 @@ class LiveManager:
             # 3. Generate prediction for Round N+1 BEFORE Round N+1 outcome is revealed
             self._generate_next_prediction()
 
-    async def ingest_raw(self, raw_data: Any) -> None:
+    async def ingest_raw(self, raw_data: Any, *, external=False) -> None:
         """Ingest raw WebSocket message from observer snippet or external socket with deduplication."""
         now = time.monotonic()
         self.raw_frame_count += 1
@@ -968,7 +970,8 @@ class LiveManager:
             return
 
         # If incoming telemetry arrives from real Stake observer, ensure live stream uses browser_observer
-        if self.source_type != "browser_observer":
+        if not external and self.source_type != "browser_observer":
+            self._restore_after_replay()
             if self._worker_task and not self._worker_task.done():
                 self._worker_task.cancel()
                 self._worker_task = None
@@ -1190,9 +1193,16 @@ class LiveManager:
         df = pd.read_csv(stream_path)
         records = df.to_dict(orient="records")
         # Replay the chronological prefix only. A tail seed contains future outcomes.
+        self._before_replay = (self.history_records, self.evaluation_history, self.pre_round_predictions,
+                               self.latest_multiplier, self.latest_timestamp, self.current_round_id,
+                               self.active_prediction, self.flying_timestamps, self.last_round_id_seen)
         self.history_records = records[:100]
-        self.pre_round_predictions.clear()
-        self.evaluation_history.clear()
+        self.latest_multiplier = self.history_records[-1]["multiplier"]
+        self.latest_timestamp = self.history_records[-1]["timestamp"]
+        self.pre_round_predictions = {}
+        self.evaluation_history = []
+        self.flying_timestamps = {}
+        self.last_round_id_seen = None
         self._generate_next_prediction()
         # Start reading from round 100 onwards (after seed)
         stream_slice = records[100:] if len(records) > 100 else records
@@ -1268,7 +1278,7 @@ class LiveManager:
                     async for message in ws:
                         if not self.is_connected:
                             break
-                        await self.ingest_raw(message)
+                        await self.ingest_raw(message, external=True)
             except Exception as e:
                 logger.error(f"WebSocket client error: {e}")
                 self.is_connected = False
@@ -1277,6 +1287,13 @@ class LiveManager:
 
         self._worker_task = asyncio.create_task(_ws_loop())
         await self.broadcast_state()
+
+    def _restore_after_replay(self):
+        if self._before_replay is not None:
+            (self.history_records, self.evaluation_history, self.pre_round_predictions,
+             self.latest_multiplier, self.latest_timestamp, self.current_round_id,
+             self.active_prediction, self.flying_timestamps, self.last_round_id_seen) = self._before_replay
+            self._before_replay = None
 
     async def stop_current_stream(self) -> None:
         """Stop any active background streamer."""
@@ -1290,6 +1307,7 @@ class LiveManager:
             except asyncio.CancelledError:
                 pass
         self._worker_task = None
+        self._restore_after_replay()
         self.current_stage = "idle"
         await self.broadcast_state()
 
