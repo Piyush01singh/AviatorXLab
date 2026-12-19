@@ -15,6 +15,7 @@ Strict Protocol:
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -98,6 +99,7 @@ class StakeDataCollector:
         self.last_training_result: Optional[Dict[str, Any]] = None
 
         # Load existing dataset to ensure collection is resumable
+        self._mirror_current = False
         self._load_existing_dataset()
 
     def _load_existing_dataset(self) -> None:
@@ -116,7 +118,7 @@ class StakeDataCollector:
                     except Exception:
                         continue
                     r_id = rec.get("round_id")
-                    if r_id is not None and r_id not in self.seen_round_ids:
+                    if r_id is not None and str(r_id) not in self.seen_round_ids:
                         self.seen_round_ids.add(r_id)
                         self.seen_round_ids.add(str(r_id))
                         self.collected_rounds.append(rec)
@@ -306,10 +308,6 @@ class StakeDataCollector:
             r for r in self.collected_rounds
             if r.get("session_id") == session_id
         ]
-        # If no records carry the session tag (e.g. background rounds), use all recent rounds
-        if not session_records:
-            session_records = list(self.collected_rounds)
-
         # 1. Freeze session JSONL and flattened CSV
         frozen_jsonl_path = self.sessions_dir / f"{session_id}_frozen.jsonl"
         frozen_csv_path = self.sessions_dir / f"{session_id}_frozen.csv"
@@ -337,7 +335,7 @@ class StakeDataCollector:
                 with open(frozen_jsonl_path, "rb") as f:
                     self.session_dataset_sha256 = hashlib.sha256(f.read()).hexdigest()
             else:
-                self.session_dataset_sha256 = self.get_dataset_hash()
+                self.session_dataset_sha256 = hashlib.sha256(b"").hexdigest()
         except Exception:
             self.session_dataset_sha256 = self.get_dataset_hash()
 
@@ -417,24 +415,13 @@ class StakeDataCollector:
             self.session_rejected_count += 1
             return False
 
-        if self.is_active:
-            if round_id in self.session_seen_round_ids or r_str in self.session_seen_round_ids:
-                logger.debug(f"[Collector] Skipped duplicate round_id in session: {round_id}")
-                self.session_duplicate_count += 1
-                return False
-            self.session_seen_round_ids.add(round_id)
-            self.session_seen_round_ids.add(r_str)
-        else:
-            if round_id in self.seen_round_ids or r_str in self.seen_round_ids:
-                logger.debug(f"[Collector] Skipped duplicate round_id: {round_id}")
-                self.session_duplicate_count += 1
-                return False
-            self.seen_round_ids.add(round_id)
-            self.seen_round_ids.add(r_str)
+        if r_str in self.seen_round_ids:
+            self.session_duplicate_count += 1
+            return False
 
         try:
             m_val = round(float(multiplier), 2)
-            if m_val < 1.0:
+            if not np.isfinite(m_val) or m_val < 1.0:
                 logger.warning(f"[Collector] Invalid multiplier {m_val} for round {round_id}")
                 self.session_rejected_count += 1
                 return False
@@ -503,10 +490,10 @@ class StakeDataCollector:
 
         if self.is_active:
             self.session_rounds_collected += 1
+            self.session_seen_round_ids.add(r_str)
 
-        # 7. Continuously mirror to flattened CSV
-        if len(self.collected_rounds) % 5 == 0 or len(self.collected_rounds) < 10:
-            self._save_mirror_csv()
+        # Rebuild once after restart or a failed write, then append every round.
+        self._save_mirror_csv()
 
         logger.info(
             f"[Collector] Stored genuine Stake Round #{round_id} at {m_val:.2f}x [{v_status}] "
@@ -770,11 +757,17 @@ class StakeDataCollector:
     def _save_mirror_csv(self) -> None:
         """Write current collected dataset to CSV with flattened columns."""
         try:
-            flat_rows = [self._flatten_record_for_csv(r) for r in self.collected_rounds]
-            df = pd.DataFrame(flat_rows)
-            df.to_csv(self.csv_path, index=False)
-        except Exception as e:
-            logger.debug(f"[Collector] CSV mirror error: {e}")
+            append = self._mirror_current and self.csv_path.exists()
+            records = self.collected_rounds[-1:] if append else self.collected_rounds
+            with self.csv_path.open("a" if append else "w", newline="", encoding="utf-8") as out:
+                writer = csv.DictWriter(out, fieldnames=self._flatten_record_for_csv(records[0]).keys())
+                if not append:
+                    writer.writeheader()
+                writer.writerows(self._flatten_record_for_csv(record) for record in records)
+            self._mirror_current = True
+        except Exception as exc:
+            self._mirror_current = False
+            logger.warning("Could not update CSV mirror: %s", exc)
 
     def get_dataset_hash(self) -> str:
         """Compute SHA-256 fingerprint of current collected rounds."""
