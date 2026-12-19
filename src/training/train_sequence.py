@@ -150,13 +150,9 @@ class SequenceTrainer:
                 output_dim=output_dim,
             ).to(self.device)
 
-        # Inspect class imbalance on training targets to calculate pos_weight if justified
-        pos_counts = np.sum(y_tr_seq, axis=0)
-        neg_counts = len(y_tr_seq) - pos_counts
-        pos_weight_vals = np.clip(neg_counts / np.maximum(pos_counts, 1.0), 0.5, 10.0)
-        pos_weight_tensor = torch.from_numpy(pos_weight_vals.astype(np.float32)).to(self.device)
-
-        criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+        # These outputs are used as probabilities. Class balancing shifts
+        # the optimum toward 0.5, particularly for the rare 5x and 10x events.
+        criterion = nn.BCEWithLogitsLoss()
         optimizer = torch.optim.Adam(net.parameters(), lr=lr, weight_decay=1e-4)
 
         # 5. Training loop with early stopping

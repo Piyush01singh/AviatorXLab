@@ -588,6 +588,7 @@ class OvernightTrainingPipeline:
         meta["champion_model"] = meta.pop("rollback_champion_model", "Fixed baseline")
         meta.pop("selection_report", None)
         meta.pop("comparison_checkpoint_version", None)
+        meta.pop("session_refits", None)
         meta["active_version"] = rollback_ver
         meta["active_checkpoint_path"] = rollback_path
         meta["rollback_version"] = None

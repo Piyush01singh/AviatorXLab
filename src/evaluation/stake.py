@@ -140,7 +140,7 @@ def paired_interval(delta):
     return np.quantile(delta[indices].mean(axis=1), [0.025, 0.975]).tolist()
 
 
-def evaluate(rows, rejected, session):
+def evaluate(rows, rejected, session, refit_models=False, export_dir=None):
     if len(rows) < 200:
         raise ValueError(f"Need at least 200 verified rounds. Found {len(rows)} in {session}.")
     split = len(rows) // 2
@@ -168,12 +168,18 @@ def evaluate(rows, rejected, session):
             selected = name
     actual = y[split:]
     scores = {}
-    for name, probs in forecasts.items():
-        p = probs[split:]
+    holdout = {name: p[split:] for name, p in forecasts.items()}
+    if refit_models:
+        from src.evaluation.stake_refit import refit
+        holdout.update(refit(rows, split, export_dir))
+    for name, p in holdout.items():
         scores[name] = {
             "overall": summarize(actual, p),
             **{key: summarize(actual[:, j], p[:, j]) for j, key in enumerate(REQUIRED_THRESHOLDS)},
         }
+    for name, p in holdout.items():
+        delta = ((holdout[BASE] - actual) ** 2 - (p - actual) ** 2).mean(axis=1)
+        scores[name]["brier_gain_vs_fixed_95"] = paired_interval(delta)
     difference = (forecasts["MLP"][split:] - actual) ** 2 - (forecasts[selected][split:] - actual) ** 2
     return {
         "session": session, "accepted": len(rows), "excluded": rejected,
@@ -193,8 +199,10 @@ def main():
     parser.add_argument("--session", default=SESSION)
     parser.add_argument("--directory", type=Path, default=Path("data/live"))
     parser.add_argument("--output", type=Path, default=Path("results/reports/stake_replay.json"))
+    parser.add_argument("--refit", action="store_true", help="Include six exploratory session-only refits")
+    parser.add_argument("--export-dir", type=Path, help="Export XGBoost, LSTM and GRU comparison models into a staging folder")
     args = parser.parse_args()
-    report = evaluate(*load_session(args.directory, args.session), args.session)
+    report = evaluate(*load_session(args.directory, args.session), args.session, args.refit, args.export_dir)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(report["accepted"], report["excluded"], "Development choice:", report["selected"])

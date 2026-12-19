@@ -45,6 +45,7 @@ class XGBoostThresholdClassifier:
             random_state=self.random_state,
             n_jobs=-1,
         )
+        self.log_columns: List[str] = []
         self.feature_names: List[str] = []
         self.is_fitted: bool = False
 
@@ -86,7 +87,10 @@ class XGBoostThresholdClassifier:
         """Predict class probabilities [P(0), P(1)]."""
         if not self.is_fitted:
             raise RuntimeError("Model has not been fitted.")
-        return self.model.predict_proba(X[self.feature_names].values)
+        features = X[self.feature_names].copy()
+        if self.log_columns:
+            features[self.log_columns] = np.log1p(features[self.log_columns])
+        return self.model.predict_proba(features.values)
 
     def predict(self, X: pd.DataFrame, threshold: float = 0.5) -> np.ndarray:
         """Predict binary class labels based on threshold probability."""
@@ -108,6 +112,7 @@ class XGBoostThresholdClassifier:
         payload = {
             "model": self.model,
             "feature_names": self.feature_names,
+            "log_columns": self.log_columns,
             "config": {
                 "n_estimators": self.n_estimators,
                 "max_depth": self.max_depth,
@@ -132,6 +137,7 @@ class XGBoostThresholdClassifier:
         instance = cls(**payload["config"])
         instance.model = payload["model"]
         instance.feature_names = payload["feature_names"]
+        instance.log_columns = payload.get("log_columns", [])
         instance.is_fitted = True
         return instance
 

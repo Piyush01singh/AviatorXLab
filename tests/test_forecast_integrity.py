@@ -34,3 +34,24 @@ def test_unmatched_crash_does_not_score_an_unrelated_prediction():
     manager.process_parsed_event(ParsedEvent(event_type="crash", round_id=5000010, multiplier=3.0))
     assert manager.evaluation_history[-1]["brier_error"] is None
     assert manager._calculate_running_metrics()["total_rounds"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sample_replay_uses_prefix_and_restores_history():
+    manager = LiveManager()
+    history = manager.history_records.copy()
+    await manager.start_sample_stream()
+    assert manager.history_records[-1]["round_id"] == 100
+    await manager.stop_current_stream()
+    assert manager.history_records == history
+
+
+def test_short_csv_omits_unavailable_sequence_predictions():
+    import pandas as pd
+    from src.api.inference import process_round_records
+
+    data = pd.read_csv("data/raw/synthetic_sample.csv", nrows=51)
+    result = process_round_records(data)
+    assert not result["model_predictions"]["GRU"]
+    assert not result["model_predictions"]["LSTM"]
+    assert result["next_round_prediction"]["headline_p2x"] == 0.485

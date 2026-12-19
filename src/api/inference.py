@@ -140,36 +140,27 @@ class ModelRegistry:
                 th_key = f"{th}x"
                 results["MLP"][th_key] = max(0.0, min(1.0, float(mlp_probs[idx])))
 
-        # 5. LSTM
-        if self.lstm_model is not None and self.lstm_meta is not None:
-            seq_len = self.lstm_model.sequence_length
-            scaler = self.lstm_meta.get("scaler")
-            # Lookback sequence window of length seq_len leading up to the target evaluation point
-            X_seq_raw = X.iloc[-seq_len - 1 : -1] if len(X) > seq_len else X.iloc[-seq_len:]
-            if len(X_seq_raw) >= seq_len:
-                if scaler is not None and hasattr(self.lstm_model, "feature_names") and self.lstm_model.feature_names:
-                    X_seq_scaled = scaler.transform(X_seq_raw[self.lstm_model.feature_names].values).astype(np.float32)
-                else:
-                    X_seq_scaled = X_seq_raw.values.astype(np.float32)
-                lstm_probs = self.lstm_model.predict_proba(np.expand_dims(X_seq_scaled, axis=0))[0]
-                for idx, th in enumerate(THRESHOLDS):
-                    th_key = f"{th}x"
-                    results["LSTM"][th_key] = max(0.0, min(1.0, float(lstm_probs[idx])))
-
-        # 6. GRU
-        if self.gru_model is not None and self.gru_meta is not None:
-            seq_len = self.gru_model.sequence_length
-            scaler = self.gru_meta.get("scaler")
-            X_seq_raw = X.iloc[-seq_len - 1 : -1] if len(X) > seq_len else X.iloc[-seq_len:]
-            if len(X_seq_raw) >= seq_len:
-                if scaler is not None and hasattr(self.gru_model, "feature_names") and self.gru_model.feature_names:
-                    X_seq_scaled = scaler.transform(X_seq_raw[self.gru_model.feature_names].values).astype(np.float32)
-                else:
-                    X_seq_scaled = X_seq_raw.values.astype(np.float32)
-                gru_probs = self.gru_model.predict_proba(np.expand_dims(X_seq_scaled, axis=0))[0]
-                for idx, th in enumerate(THRESHOLDS):
-                    th_key = f"{th}x"
-                    results["GRU"][th_key] = max(0.0, min(1.0, float(gru_probs[idx])))
+        # Match training windows [t-length:t], excluding the placeholder.
+        for name, model, meta in (("LSTM", self.lstm_model, self.lstm_meta),
+                                  ("GRU", self.gru_model, self.gru_meta)):
+            if model is None or meta is None or len(X) <= model.sequence_length:
+                continue
+            window = X.iloc[-model.sequence_length - 1:-1].copy()
+            if model.feature_names:
+                window = window[model.feature_names].copy()
+            log_columns = meta.get("log_columns", [])
+            if log_columns:
+                window[log_columns] = np.log1p(window[log_columns])
+            # A short CSV can include incomplete warm-up windows. Do not
+            # turn NaN model outputs into fake 100% probabilities.
+            values = window.to_numpy()
+            if not np.isfinite(values).all():
+                continue
+            scaler = meta.get("scaler")
+            if scaler is not None:
+                values = scaler.transform(values)
+            probs = model.predict_proba(values.astype(np.float32)[None, :, :])[0]
+            results[name] = dict(zip(THRESHOLD_KEYS, map(float, probs)))
 
         # Enforce strict probability monotonicity for every model:
         # P(>=1.5x) >= P(>=2x) >= P(>=3x) >= P(>=5x) >= P(>=10x)
