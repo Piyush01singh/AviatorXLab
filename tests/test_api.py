@@ -22,6 +22,13 @@ def test_api_health_endpoint(client):
     assert data["models_count"] == 6
 
 
+def test_two_x_separates_historical_and_future(client):
+    data = client.get("/api/research/two-x").json()
+    assert data["sources"]["Stake"]["evaluated"] == 425
+    assert data["future"]["count"] == 0
+    assert data["future"]["passed"] is None
+
+
 def test_api_benchmark_endpoint(client):
     response = client.get("/api/benchmark")
     assert response.status_code == 200

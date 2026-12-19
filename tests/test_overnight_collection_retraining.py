@@ -223,6 +223,10 @@ def test_collection_schema_and_prediction_outcome_linking(tmp_path):
         "probabilities": selected_probs,
         "model_predictions": model_preds,
         "pre_round_hash": "pre_hash_701_abc",
+        "input_feature_hash": "a" * 64,
+        "backend_monotonic_prediction_ts": time.monotonic() - 15,
+        "round_start_flying_ts": "2026-10-10T12:00:05Z",
+        "backend_monotonic_flying_ts": time.monotonic() - 10,
         "prediction_timestamp": "2026-10-10T12:00:00Z",
         "available_data_cutoff_ts": "2026-10-10T12:00:00Z",
     }

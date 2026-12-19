@@ -20,7 +20,8 @@ import pandas as pd
 from sklearn.metrics import brier_score_loss, log_loss
 
 from src.api.inference import (
-    THRESHOLD_KEYS,
+    approved_version,
+    forecast_summary,
     THRESHOLDS,
     load_benchmark_comparison_table,
     registry,
@@ -59,6 +60,7 @@ class LiveManager:
         # Rolling history buffer (minimum 50 rounds required for rolling lag feature windows)
         self.history_records: List[Dict[str, Any]] = []
         self._load_seed_history()
+        self._before_replay = None
 
         # Active pre-round prediction for the current/upcoming round
         self.active_prediction: Optional[Dict[str, Any]] = None
@@ -172,7 +174,7 @@ class LiveManager:
 
     def subscribe(self) -> asyncio.Queue:
         """Register a new frontend client queue for real-time state broadcasts."""
-        q: asyncio.Queue = asyncio.Queue()
+        q: asyncio.Queue = asyncio.Queue(maxsize=16)
         self._subscribers.add(q)
         return q
 
@@ -187,6 +189,8 @@ class LiveManager:
         snapshot = self.get_state_snapshot()
         for q in list(self._subscribers):
             try:
+                if q.full():
+                    q.get_nowait()
                 q.put_nowait(snapshot)
             except Exception:
                 self._subscribers.discard(q)
@@ -392,6 +396,7 @@ class LiveManager:
         return {
             "status": "connected" if self.is_connected else "disconnected",
             "is_live": is_live,
+            "next_round": self.get_next_round_prediction_snapshot(),
             "source_type": self.source_type,
             "current_stage": self.current_stage,
             "current_round_id": self.current_round_id,
@@ -405,7 +410,7 @@ class LiveManager:
             "observer_telemetry": obs_telemetry,
             "collection_progress": collector.get_session_progress(),
             "shadow_learner_status": shadow_learner.get_candidate_status(),
-            "ledger_audit": ledger.verify_ledger_integrity(),
+            "ledger_audit": ledger.cached_audit(),
             "recent_ledger_entries": ledger.get_recent_entries(10),
             "approved_version_info": self._get_approved_version_info(),
         }
@@ -455,6 +460,9 @@ class LiveManager:
 
         target_round_id = self.current_round_id
         pred = self.active_prediction
+        if isinstance(pred, dict):
+            champion_model = pred.get("champion_model", champion_model)
+            active_version = pred.get("model_version", active_version)
 
         default_fallback = "No valid pre-round prediction available"
         is_valid = False
@@ -509,7 +517,7 @@ class LiveManager:
                 else:
                     try:
                         vals = [float(probs[k]) for k in th_keys]
-                        if any(v < 0.0 or v > 1.0 for v in vals):
+                        if any(not 0.0 <= v <= 1.0 for v in vals):
                             rejection_reasons.append("Probabilities contain out-of-range values.")
                         if any(vals[i] < vals[i+1] - 1e-4 for i in range(4)):
                             rejection_reasons.append("Probabilities violate threshold ordering monotonicity.")
@@ -600,14 +608,7 @@ class LiveManager:
 
     def _get_approved_version_info(self) -> Dict[str, Any]:
         """Load approved version tracking metadata."""
-        app_file = Path("models/approved_version.json")
-        if app_file.exists():
-            try:
-                with open(app_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return {"active_version": "v1.0.0_initial", "champion_model": "Approved Incumbent Ensemble"}
+        return approved_version()
 
     def _calculate_running_metrics(self) -> Dict[str, Any]:
         """Compute empirical running loss and accuracy across observed live rounds."""
@@ -625,6 +626,8 @@ class LiveManager:
         hits = 0
 
         for item in self.evaluation_history:
+            if item.get("predicted_prob_2x") is None:
+                continue
             actual_m = item["actual_multiplier"]
             prob = item["predicted_prob_2x"]
             y_i = 1 if actual_m >= 2.0 else 0
@@ -643,7 +646,7 @@ class LiveManager:
             "brier_score_2x": round(brier, 4),
             "log_loss_2x": round(ll, 4),
             "actual_hit_rate_2x": round(hit_rate, 4),
-            "expected_hit_rate_2x": 0.4850,
+            "expected_hit_rate_2x": round(float(np.mean(y_prob)), 4) if n else 0.485,
         }
 
     def _generate_next_prediction(self) -> None:
@@ -652,8 +655,6 @@ class LiveManager:
             logger.warning("Fewer than 51 history records; skipping feature generation.")
             return
 
-        # Prepare DataFrame of past rounds
-        df_past = pd.DataFrame(self.history_records)
         last_rec = self.history_records[-1]
 
         # Determine next round ID
@@ -687,46 +688,8 @@ class LiveManager:
         # Run inference across all 6 existing models
         model_predictions = registry.run_inference(X)
 
-        # Compute consensus and ensemble
-        consensus_mean = {}
-        consensus_min = {}
-        consensus_max = {}
-        ensemble_probs = {}
-
-        for th_key in THRESHOLD_KEYS:
-            vals = [
-                model_predictions[m][th_key]
-                for m in ["Logistic Regression", "Random Forest", "XGBoost", "MLP", "LSTM", "GRU"]
-                if th_key in model_predictions.get(m, {})
-            ]
-            if vals:
-                consensus_mean[th_key] = round(float(np.mean(vals)), 4)
-                consensus_min[th_key] = round(float(np.min(vals)), 4)
-                consensus_max[th_key] = round(float(np.max(vals)), 4)
-
-                if registry.ensemble_weights:
-                    ens_names = registry.ensemble_weights.get("model_names", [])
-                    ens_w = registry.ensemble_weights.get("weights", [])
-                    w_sum = sum(
-                        float(w) * model_predictions[name][th_key]
-                        for name, w in zip(ens_names, ens_w)
-                        if name in model_predictions and th_key in model_predictions[name]
-                    )
-                    tot_w = sum(ens_w)
-                    ensemble_probs[th_key] = round(w_sum / tot_w, 4) if tot_w > 0 else consensus_mean[th_key]
-                else:
-                    ensemble_probs[th_key] = consensus_mean[th_key]
-
-        theoretical_probs = {
-            "1.5x": 0.6467,
-            "2.0x": 0.4850,
-            "3.0x": 0.3233,
-            "5.0x": 0.1940,
-            "10.0x": 0.0970,
-        }
-
-        # Monotonicity enforcement on ensemble probabilities
-        ensemble_probs = enforce_probability_monotonicity(ensemble_probs)
+        forecast = forecast_summary(model_predictions, self._get_approved_version_info(), registry.ensemble_weights)
+        theoretical_probs = forecast["theoretical_probability"]
 
         # Shadow candidate ensemble predictions across all thresholds
         shadow_candidate_probs = shadow_learner.predict_candidate_all_thresholds(model_predictions)
@@ -743,135 +706,63 @@ class LiveManager:
             "Rolling Baseline": rolling_baseline,
         }
 
-        # 1. Authoritative Champion Selection
-        approved_meta = self._get_approved_version_info()
-        champion_model_name = approved_meta.get("champion_model", "Approved Incumbent Ensemble")
-        active_version = approved_meta.get("active_version", "v1.0.0_initial")
-
-        # Determine authoritative forecast based on approved champion
-        champ_lower = champion_model_name.lower()
-        if "baseline" in champ_lower:
-            selected_forecast_raw = deepcopy(theoretical_probs)
-        elif "ensemble" in champ_lower or "blend" in champ_lower:
-            selected_forecast_raw = deepcopy(ensemble_probs if ensemble_probs else theoretical_probs)
-        elif champion_model_name in model_predictions and model_predictions[champion_model_name]:
-            selected_forecast_raw = deepcopy(model_predictions[champion_model_name])
-        else:
-            selected_forecast_raw = deepcopy(ensemble_probs if ensemble_probs else theoretical_probs)
-
-        # Enforce strict threshold probability monotonicity on the final forecast:
-        # P(>=1.5x) >= P(>=2x) >= P(>=3x) >= P(>=5x) >= P(>=10x)
-        final_probabilities = enforce_probability_monotonicity(selected_forecast_raw)
-
-        # Calibration verification: Only set is_calibrated=True if model is ML and calibrator artifacts exist
-        cal_dir = Path("models/calibrators")
-        has_calibrator_files = cal_dir.exists() and any(cal_dir.glob("*.joblib"))
-        is_calibrated = bool("baseline" not in champ_lower and has_calibrator_files)
-        calibration_status = (
-            "Well-Calibrated (Platt/Isotonic verified)"
-            if is_calibrated
-            else "Uncalibrated Baseline / Empirical"
-        )
-
-        headline_p2x = round(float(final_probabilities["2.0x"]), 4)
         cutoff_ts = datetime.now(timezone.utc).isoformat()
-
         self.active_prediction = {
-            # Single Authoritative Forecast (Single Source of Truth)
-            "round_id": next_id,
-            "target_round_id": next_id,
-            "selected_model": champion_model_name,
-            "champion_model": champion_model_name,
-            "model_version": active_version,
-            "prediction_timestamp": cutoff_ts,
-            "probabilities": final_probabilities,
-            "selected_forecast": final_probabilities,
-            "headline_p2x": headline_p2x,
-            "predicted_prob_2x": headline_p2x,
-            "display_prob_2x": headline_p2x,
-            "is_calibrated": is_calibrated,
-            "calibration_status": calibration_status,
-            "monotonicity_enforced": True,
-            "available_data_cutoff_ts": cutoff_ts,
-            "historical_baseline_probabilities": theoretical_probs,
-            "theoretical_probability": theoretical_probs,
-            "baseline_forecasts": baseline_forecasts,
-
-            # Distinct comparison sections (Strictly separate from the headline prediction)
-            "consensus_mean": consensus_mean,
-            "consensus_min": consensus_min,
-            "consensus_max": consensus_max,
-            "ensemble_probability": ensemble_probs,
-            "shadow_candidate_probability": shadow_candidate_probs,
+            **forecast,
+            "xgb_fingerprint": registry.xgb_fingerprint,
+            "round_id": next_id, "target_round_id": next_id,
+            "prediction_timestamp": cutoff_ts, "available_data_cutoff_ts": cutoff_ts,
+            "monotonicity_enforced": True, "historical_baseline_probabilities": theoretical_probs,
+            "baseline_forecasts": baseline_forecasts, "shadow_candidate_probability": shadow_candidate_probs,
             "model_predictions": model_predictions,
-            "disclaimer": "Model estimates are statistical bounds and do not guarantee future outcomes. Rounds exhibit zero out-of-sample predictability (ROC-AUC ~ 0.500).",
         }
 
-        # Compute deterministic input feature hash from model predictions & inputs
-        feature_hash = hashlib.sha256(
-            json.dumps(model_predictions, sort_keys=True, default=str).encode("utf-8")
+        self.active_prediction["input_feature_hash"] = hashlib.sha256(
+            X.tail(11).to_json(orient="split", index=False, double_precision=15).encode()
         ).hexdigest()
-        mono_pred_ts = time.monotonic()
+        self.active_prediction["backend_monotonic_prediction_ts"] = time.monotonic()
+        self._freeze_prediction(next_id)
 
-        # Persist to immutable prediction ledger
-        ledger_entry = None
-        try:
-            ledger_entry = ledger.record_pre_round_prediction(
-                round_id=next_id,
-                source_provenance=self.source_type,
-                event_timestamps={
-                    "round_start_waiting_ts": cutoff_ts,
-                    "prediction_generation_ts": cutoff_ts,
-                    "available_data_cutoff_ts": cutoff_ts,
-                },
-                model_predictions=model_predictions,
-                baseline_forecasts=baseline_forecasts,
-                incumbent_ensemble_probs=ensemble_probs,
-                incumbent_ensemble_weights=registry.ensemble_weights or {},
-                shadow_candidate_probs=shadow_candidate_probs,
-                shadow_candidate_weights=shadow_learner.candidate_weights,
-                selected_forecast=final_probabilities,
-                selected_model_name=champion_model_name,
-                model_version=active_version,
-                input_feature_hash=feature_hash,
-            )
-        except Exception as e:
-            logger.debug(f"[Live Manager] Ledger record error: {e}")
-
-        pre_hash = ""
-        if ledger_entry:
-            pre_hash = ledger_entry.get("pre_round_hash", "")
-        if not pre_hash:
-            pre_hash = ledger._pre_round_hashes.get(str(next_id)) or ledger._pre_round_hashes.get(next_id, "")
-        if not pre_hash:
-            encoded_f = json.dumps({"round_id": next_id, "probs": final_probabilities, "cutoff": cutoff_ts}, sort_keys=True).encode("utf-8")
-            pre_hash = hashlib.sha256(encoded_f).hexdigest()
-
-        self.active_prediction["pre_round_hash"] = pre_hash
-        self.active_prediction["linked_pre_round_hash"] = pre_hash
-        self.active_prediction["input_feature_hash"] = feature_hash
-        self.active_prediction["backend_monotonic_prediction_ts"] = mono_pred_ts
-        self.active_prediction["provenance_hashes"] = {
-            "pre_round_hash": pre_hash,
-            "input_feature_hash": feature_hash,
-            "resolution_hash": "",
-        }
-
-        # Pre-seed snapshot for next_id
-        if next_id not in self.pre_round_predictions:
-            snap = copy.deepcopy(self.active_prediction)
-            self.pre_round_predictions[next_id] = snap
+    def _freeze_prediction(self, rid):
+        pred = self.active_prediction
+        pred["round_id"] = pred["target_round_id"] = rid
+        pred["source_provenance"] = self.source_type
+        cutoff = pred["available_data_cutoff_ts"]
+        feature_hash = pred["input_feature_hash"]
+        pre_hash = feature_hash
+        if self.source_type == "browser_observer":
             try:
-                self.pre_round_predictions[int(next_id)] = snap
-            except Exception:
-                pass
-            self.pre_round_predictions[str(next_id)] = snap
+                entry = ledger.record_pre_round_prediction(
+                    round_id=rid, source_provenance=self.source_type,
+                    event_timestamps={"round_start_waiting_ts": cutoff,
+                                      "prediction_generation_ts": pred["prediction_timestamp"],
+                                      "available_data_cutoff_ts": cutoff},
+                    model_predictions=pred["model_predictions"],
+                    baseline_forecasts=pred["baseline_forecasts"],
+                    incumbent_ensemble_probs=pred["ensemble_probability"],
+                    incumbent_ensemble_weights=registry.ensemble_weights or {},
+                    shadow_candidate_probs=pred["shadow_candidate_probability"],
+                    shadow_candidate_weights=shadow_learner.candidate_weights,
+                    selected_forecast=pred["probabilities"], selected_model_name=pred["champion_model"],
+                    model_version=pred["model_version"], input_feature_hash=feature_hash,
+                    xgb_fingerprint=pred.get("xgb_fingerprint"),
+                )
+                pre_hash = entry["pre_round_hash"]
+            except Exception as exc:
+                logger.warning("Could not freeze forecast for %s: %s", rid, exc)
+                pre_hash = ""
+        pred["pre_round_hash"] = pred["linked_pre_round_hash"] = pre_hash
+        pred["provenance_hashes"] = {
+            "pre_round_hash": pre_hash, "input_feature_hash": feature_hash, "resolution_hash": "",
+        }
+        snapshot = copy.deepcopy(pred)
+        self.pre_round_predictions[rid] = self.pre_round_predictions[str(rid)] = snapshot
 
     def process_parsed_event(self, event: ParsedEvent) -> None:
         """Handle normalized live event according to the exact live prediction flow."""
         if event.event_type == "history" and event.history:
             # Overwrite or extend history
-            if len(event.history) >= 20:
+            if len(event.history) >= 60:
                 self.history_records = event.history[-100:]
                 last = self.history_records[-1]
                 self.latest_multiplier = last["multiplier"]
@@ -903,53 +794,11 @@ class LiveManager:
                 self.round_start_flying_monotonic = None
                 self.active_prediction_expired = False
                 r_key = self.current_round_id
-                if r_key not in self.pre_round_predictions:
-                    if self.active_prediction is None:
-                        self._generate_next_prediction()
-                    if self.active_prediction:
-                        self.active_prediction["round_id"] = r_key
-                        self.active_prediction["target_round_id"] = r_key
-
-                        # Ensure pre-round prediction is immutably registered in ledger for this exact r_key
-                        try:
-                            cutoff_iso = self.active_prediction.get("available_data_cutoff_ts") or datetime.now(timezone.utc).isoformat()
-                            ledger_entry = ledger.record_pre_round_prediction(
-                                round_id=r_key,
-                                source_provenance=self.source_type,
-                                event_timestamps={
-                                    "round_start_waiting_ts": cutoff_iso,
-                                    "prediction_generation_ts": self.active_prediction.get("prediction_timestamp", cutoff_iso),
-                                    "available_data_cutoff_ts": cutoff_iso,
-                                },
-                                model_predictions=self.active_prediction.get("model_predictions", {}),
-                                baseline_forecasts=self.active_prediction.get("baseline_forecasts", {}),
-                                incumbent_ensemble_probs=self.active_prediction.get("ensemble_probability", self.active_prediction.get("probabilities", {})),
-                                incumbent_ensemble_weights=registry.ensemble_weights or {},
-                                shadow_candidate_probs=self.active_prediction.get("shadow_candidate_probability"),
-                                shadow_candidate_weights=shadow_learner.candidate_weights,
-                                selected_forecast=self.active_prediction.get("probabilities", self.active_prediction.get("selected_forecast")),
-                                selected_model_name=self.active_prediction.get("champion_model", "Approved Incumbent Ensemble"),
-                                model_version=self.active_prediction.get("model_version", "v1.0.0_initial"),
-                                input_feature_hash=self.active_prediction.get("input_feature_hash", ""),
-                            )
-                            if ledger_entry:
-                                p_hash = ledger_entry.get("pre_round_hash", self.active_prediction.get("pre_round_hash", ""))
-                                self.active_prediction["pre_round_hash"] = p_hash
-                                self.active_prediction["linked_pre_round_hash"] = p_hash
-                                self.active_prediction["provenance_hashes"]["pre_round_hash"] = p_hash
-                        except Exception as e:
-                            logger.debug(f"[Live Manager] Ledger pre-round update error: {e}")
-
-                        snapshot = copy.deepcopy(self.active_prediction)
-                        self.pre_round_predictions[r_key] = snapshot
-                        try:
-                            self.pre_round_predictions[int(r_key)] = snapshot
-                        except Exception:
-                            pass
-                        self.pre_round_predictions[str(r_key)] = snapshot
-                else:
-                    # Sync active_prediction to the immutable stored pre-round snapshot
-                    self.active_prediction = copy.deepcopy(self.pre_round_predictions[r_key])
+                existing = self.pre_round_predictions.get(str(r_key))
+                if existing and existing.get("source_provenance") == self.source_type:
+                    self.active_prediction = copy.deepcopy(existing)
+                elif self.active_prediction:
+                    self._freeze_prediction(r_key)
 
             # 2. During FLYING: Record flying timestamps and mark active prediction expired
             elif self.current_stage == "flying":
@@ -991,8 +840,9 @@ class LiveManager:
             )
             if snapshot is None and isinstance(round_id, int):
                 snapshot = self.pre_round_predictions.get(int(round_id))
-            if snapshot is None:
-                snapshot = copy.deepcopy(self.active_prediction)
+            if snapshot and (not snapshot.get("pre_round_hash") or
+                             snapshot.get("source_provenance") != self.source_type):
+                snapshot = None
 
             # Retrieve flying timestamps
             flying_info = (
@@ -1041,27 +891,16 @@ class LiveManager:
 
                 # Append post-round resolution to immutable prediction ledger
                 res_entry = None
-                try:
-                    res_entry = ledger.record_resolution(
-                        round_id=round_id,
-                        actual_multiplier=actual_multiplier,
-                        crash_timestamp=ts,
-                        fallback_pre_forecast=snapshot,
-                    )
-                except Exception as e:
-                    logger.debug(f"[Live Manager] Ledger resolution recording error: {e}")
-
-                # Extract guaranteed resolution hash
-                res_hash = ""
-                if res_entry:
-                    res_hash = res_entry.get("resolution_hash") or res_entry.get("resolution", {}).get("resolution_hash", "")
-                if not res_hash and snapshot:
-                    res_hash = hashlib.sha256(
-                        f"{round_id}:{actual_multiplier}:{ts}:{snapshot.get('pre_round_hash', '')}".encode("utf-8")
-                    ).hexdigest()
+                if self.source_type == "browser_observer":
+                    try:
+                        res_entry = ledger.record_resolution(
+                            round_id=round_id, actual_multiplier=actual_multiplier, crash_timestamp=ts
+                        )
+                    except Exception as exc:
+                        logger.warning("Could not resolve forecast for %s: %s", round_id, exc)
 
                 # Update live shadow learner adaptive candidate weights strictly post-resolution
-                if "model_predictions" in snapshot:
+                if self.source_type == "browser_observer" and "model_predictions" in snapshot:
                     try:
                         shadow_learner.record_round_resolution(
                             round_id=round_id,
@@ -1074,7 +913,7 @@ class LiveManager:
                         logger.debug(f"[Live Manager] Shadow learner update error: {e}")
 
                 # If genuine Stake telemetry from browser_observer, continuously persist to collector
-                if self.source_type == "browser_observer":
+                if res_entry and res_entry["resolution"]["linked_pre_round_hash"] == snapshot["pre_round_hash"]:
                     try:
                         collector.record_genuine_round(
                             round_id=round_id,
@@ -1082,14 +921,22 @@ class LiveManager:
                             timestamp=ts,
                             source_provenance="browser_observer",
                             pre_round_forecast=snapshot,
-                            resolution=res_entry.get("resolution") if res_entry else {"resolution_hash": res_hash},
-                            resolution_hash=res_hash,
+                            resolution=res_entry["resolution"],
+                            resolution_hash=res_entry["resolution_hash"],
                             round_start_flying_ts=flying_ts,
                             backend_monotonic_flying_ts=flying_mono,
                             backend_receipt_timestamp=datetime.now(timezone.utc).isoformat(),
                         )
                     except Exception as e:
                         logger.debug(f"[Live Manager] Genuine Stake collector logging error: {e}")
+
+            else:
+                # Keep unmatched events visible, without attributing another round's forecast.
+                self.evaluation_history.append({
+                    "round_id": round_id, "actual_multiplier": actual_multiplier, "timestamp": ts,
+                    "outcome_2x": "HIT (≥2.0x)" if actual_multiplier >= 2 else "CRASH (<2.0x)",
+                    "predicted_prob_2x": None, "brier_error": None,
+                })
 
             # 2. Append actual result to round history
             try:
@@ -1110,7 +957,7 @@ class LiveManager:
             # 3. Generate prediction for Round N+1 BEFORE Round N+1 outcome is revealed
             self._generate_next_prediction()
 
-    async def ingest_raw(self, raw_data: Any) -> None:
+    async def ingest_raw(self, raw_data: Any, *, external=False) -> None:
         """Ingest raw WebSocket message from observer snippet or external socket with deduplication."""
         now = time.monotonic()
         self.raw_frame_count += 1
@@ -1125,7 +972,8 @@ class LiveManager:
             return
 
         # If incoming telemetry arrives from real Stake observer, ensure live stream uses browser_observer
-        if self.source_type != "browser_observer":
+        if not external and self.source_type != "browser_observer":
+            self._restore_after_replay()
             if self._worker_task and not self._worker_task.done():
                 self._worker_task.cancel()
                 self._worker_task = None
@@ -1346,6 +1194,18 @@ class LiveManager:
 
         df = pd.read_csv(stream_path)
         records = df.to_dict(orient="records")
+        # Replay the chronological prefix only. A tail seed contains future outcomes.
+        self._before_replay = (self.history_records, self.evaluation_history, self.pre_round_predictions,
+                               self.latest_multiplier, self.latest_timestamp, self.current_round_id,
+                               self.active_prediction, self.flying_timestamps, self.last_round_id_seen)
+        self.history_records = records[:100]
+        self.latest_multiplier = self.history_records[-1]["multiplier"]
+        self.latest_timestamp = self.history_records[-1]["timestamp"]
+        self.pre_round_predictions = {}
+        self.evaluation_history = []
+        self.flying_timestamps = {}
+        self.last_round_id_seen = None
+        self._generate_next_prediction()
         # Start reading from round 100 onwards (after seed)
         stream_slice = records[100:] if len(records) > 100 else records
 
@@ -1420,7 +1280,7 @@ class LiveManager:
                     async for message in ws:
                         if not self.is_connected:
                             break
-                        await self.ingest_raw(message)
+                        await self.ingest_raw(message, external=True)
             except Exception as e:
                 logger.error(f"WebSocket client error: {e}")
                 self.is_connected = False
@@ -1429,6 +1289,13 @@ class LiveManager:
 
         self._worker_task = asyncio.create_task(_ws_loop())
         await self.broadcast_state()
+
+    def _restore_after_replay(self):
+        if self._before_replay is not None:
+            (self.history_records, self.evaluation_history, self.pre_round_predictions,
+             self.latest_multiplier, self.latest_timestamp, self.current_round_id,
+             self.active_prediction, self.flying_timestamps, self.last_round_id_seen) = self._before_replay
+            self._before_replay = None
 
     async def stop_current_stream(self) -> None:
         """Stop any active background streamer."""
@@ -1442,6 +1309,7 @@ class LiveManager:
             except asyncio.CancelledError:
                 pass
         self._worker_task = None
+        self._restore_after_replay()
         self.current_stage = "idle"
         await self.broadcast_state()
 

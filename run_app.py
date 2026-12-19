@@ -5,7 +5,6 @@ Usage:
 """
 
 import argparse
-import sys
 import uvicorn
 
 
@@ -17,7 +16,7 @@ def main():
     args = parser.parse_args()
 
     print("=" * 70)
-    print("✈️  AVIATOR ML RESEARCH DASHBOARD")
+    print("AviatorXLab | Research dashboard")
     print(f"Server starting at: http://{args.host}:{args.port}")
     print("=" * 70)
 

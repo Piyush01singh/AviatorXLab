@@ -121,7 +121,7 @@ class DataValidator:
         # 6. Check Timestamps and Chronological Ordering
         try:
             try:
-                timestamps = pd.to_datetime(df["timestamp"], format="ISO8601")
+                timestamps = pd.to_datetime(df["timestamp"], format="ISO8601", utc=True).dt.tz_localize(None)
             except Exception:
                 timestamps = pd.to_datetime(df["timestamp"], errors="coerce")
             invalid_ts = timestamps.isnull().sum()

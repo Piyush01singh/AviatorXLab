@@ -129,12 +129,9 @@ class LSTMThresholdClassifier:
             val_ds = TensorDataset(torch.from_numpy(X_val_seq.astype(np.float32)), torch.from_numpy(y_val_seq.astype(np.float32)))
             val_loader = DataLoader(val_ds, batch_size=self.batch_size, shuffle=False)
 
-        pos_counts = np.sum(y_seq, axis=0)
-        neg_counts = len(y_seq) - pos_counts
-        pos_weight_vals = np.clip(neg_counts / np.maximum(pos_counts, 1.0), 0.5, 10.0)
-        pos_weight_tensor = torch.from_numpy(pos_weight_vals.astype(np.float32)).to(self.device)
-
-        criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+        # These outputs are used as probabilities. Class balancing shifts
+        # the optimum toward 0.5, particularly for the rare 5x and 10x events.
+        criterion = nn.BCEWithLogitsLoss()
         optimizer = torch.optim.Adam(self.model.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay)
 
         best_loss = float("inf")

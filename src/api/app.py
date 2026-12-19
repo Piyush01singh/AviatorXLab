@@ -1,5 +1,6 @@
 """FastAPI application serving the Aviator ML Research Live Dashboard & CSV API."""
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ import pandas as pd
 
 from src.api.inference import (
     load_benchmark_comparison_table,
+    load_stake_report,
     process_round_records,
     registry,
 )
@@ -71,6 +73,21 @@ async def add_no_cache_headers(request: Request, call_next):
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+@app.get("/api/research/two-x")
+def two_x_report():
+    from src.evaluation.two_x import prospective, FINGERPRINT
+
+    path = STATIC_DIR.parents[2] / "results/reports/two_x.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        report["future"] = prospective(Path("data/live"))
+        report["future"]["matching_model"] = getattr(registry, "xgb_fingerprint", None) == FINGERPRINT
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.exception("Unable to verify the prospective ledger")
+        report["future"] = None
+    return report
+
+
 @app.get("/api/health")
 async def health_check() -> JSONResponse:
     """Check API and model status."""
@@ -80,6 +97,7 @@ async def health_check() -> JSONResponse:
             "models_loaded": registry._is_loaded,
             "models_count": 6,
             "live_connected": live_manager.is_connected,
+            "source_type": live_manager.source_type,
             "live_stage": live_manager.current_stage,
             "bridge_connected": live_manager.bridge_connected,
         }
@@ -385,8 +403,8 @@ async def get_retrain_preview() -> JSONResponse:
         "final_training_row_count": final_rows,
         "historical_data": {
             "source": "data/raw/real_aviator_historical.csv",
-            "provenance": "Provably Fair Stake Historical Archive",
-            "row_count": 15962,
+            "provenance": "Historical 22bet archive",
+            "row_count": sum(f["valid_rows"] for f in manifest["files"] if f["source"] == "approved_historical"),
         },
         "models_to_retrain": [
             "Logistic Regression",
@@ -449,7 +467,8 @@ async def trigger_overnight_training(request: Request) -> JSONResponse:
         })
 
     min_test = int(body.get("min_test_rounds", 40))
-    res = overnight_pipeline.run_pipeline(
+    res = await asyncio.to_thread(
+        overnight_pipeline.run_pipeline,
         min_test_rounds=min_test,
         confirmed=True,
         force_promotion=False,
@@ -484,6 +503,8 @@ async def get_overnight_training_status() -> JSONResponse:
 async def rollback_model() -> JSONResponse:
     """Roll back active model checkpoint to the previous approved configuration."""
     from src.training.overnight_pipeline import overnight_pipeline
+    if overnight_pipeline.is_training:
+        raise HTTPException(status_code=409, detail="Wait for training to finish before rolling back.")
     res = overnight_pipeline.rollback()
     registry._is_loaded = False
     registry.load_all_models()
@@ -571,6 +592,14 @@ async def get_sample_data(
     except Exception as e:
         logger.error(f"Error processing sample data: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/research/stake")
+def stake_replay():
+    report = load_stake_report()
+    if not report:
+        raise HTTPException(status_code=404, detail="Run python -m src.evaluation.stake to generate the report.")
+    return report
 
 
 @app.get("/api/benchmark")

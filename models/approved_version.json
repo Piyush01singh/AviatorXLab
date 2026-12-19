@@ -1,9 +1,11 @@
 {
-  "active_version": "v_cli_parity_test",
-  "active_checkpoint_path": "models\\checkpoints\\backup_v_cli_parity_test",
-  "promoted_at": "2026-10-13T17:11:08.626398+00:00",
-  "champion_model": "MLP",
-  "rollback_version": null,
-  "rollback_checkpoint_path": null,
-  "rolled_back_at": "2026-10-13T17:11:08.646859+00:00"
+  "active_version": "v_stake_baseline_1",
+  "active_checkpoint_path": "models",
+  "champion_model": "Fixed baseline",
+  "comparison_checkpoint_version": "v_stake_comparisons_1",
+  "session_refits": ["XGBoost", "GRU", "LSTM"],
+  "selection_report": "results/reports/stake_replay.json",
+  "rollback_version": "v_cli_parity_test",
+  "rollback_champion_model": "MLP",
+  "rollback_checkpoint_path": "models/checkpoints/backup_v_cli_parity_test"
 }

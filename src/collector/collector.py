@@ -15,6 +15,7 @@ Strict Protocol:
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -25,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from src.collector.ledger import ledger
-from src.collector.verifier import REQUIRED_MODELS, REQUIRED_THRESHOLDS, collection_supervisor
+from src.collector.verifier import REQUIRED_MODELS, REQUIRED_THRESHOLDS, CollectionQualitySupervisor
 from src.utils.logging import get_logger
 
 logger = get_logger("stake_collector")
@@ -50,6 +51,7 @@ class StakeDataCollector:
         self.jsonl_path = Path(jsonl_path)
         self.csv_path = Path(csv_path)
         self.sessions_dir = Path(sessions_dir)
+        self.supervisor = CollectionQualitySupervisor(str(self.jsonl_path.with_name("quarantine_rounds.jsonl")))
 
         self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +100,7 @@ class StakeDataCollector:
         self.last_training_result: Optional[Dict[str, Any]] = None
 
         # Load existing dataset to ensure collection is resumable
+        self._mirror_current = False
         self._load_existing_dataset()
 
     def _load_existing_dataset(self) -> None:
@@ -116,7 +119,7 @@ class StakeDataCollector:
                     except Exception:
                         continue
                     r_id = rec.get("round_id")
-                    if r_id is not None and r_id not in self.seen_round_ids:
+                    if r_id is not None and str(r_id) not in self.seen_round_ids:
                         self.seen_round_ids.add(r_id)
                         self.seen_round_ids.add(str(r_id))
                         self.collected_rounds.append(rec)
@@ -207,6 +210,7 @@ class StakeDataCollector:
         self.session_rejected_count = 0
         self.session_duplicate_count = 0
         self.session_seen_round_ids = set()
+        self.supervisor.reset_counters()
         self.connection_gaps_count = 0
         self.connection_gap_seconds = 0.0
 
@@ -306,10 +310,6 @@ class StakeDataCollector:
             r for r in self.collected_rounds
             if r.get("session_id") == session_id
         ]
-        # If no records carry the session tag (e.g. background rounds), use all recent rounds
-        if not session_records:
-            session_records = list(self.collected_rounds)
-
         # 1. Freeze session JSONL and flattened CSV
         frozen_jsonl_path = self.sessions_dir / f"{session_id}_frozen.jsonl"
         frozen_csv_path = self.sessions_dir / f"{session_id}_frozen.csv"
@@ -337,13 +337,13 @@ class StakeDataCollector:
                 with open(frozen_jsonl_path, "rb") as f:
                     self.session_dataset_sha256 = hashlib.sha256(f.read()).hexdigest()
             else:
-                self.session_dataset_sha256 = self.get_dataset_hash()
+                self.session_dataset_sha256 = hashlib.sha256(b"").hexdigest()
         except Exception:
             self.session_dataset_sha256 = self.get_dataset_hash()
 
         # 3. Deterministic verification audit
         try:
-            audit_rep = collection_supervisor.audit_dataset(frozen_jsonl_path if frozen_jsonl_path.exists() else session_records)
+            audit_rep = self.supervisor.audit_dataset(frozen_jsonl_path if frozen_jsonl_path.exists() else session_records)
             audit_rep["finalization_reason"] = reason
             audit_rep["session_id"] = session_id
             self.validation_report = audit_rep
@@ -417,24 +417,13 @@ class StakeDataCollector:
             self.session_rejected_count += 1
             return False
 
-        if self.is_active:
-            if round_id in self.session_seen_round_ids or r_str in self.session_seen_round_ids:
-                logger.debug(f"[Collector] Skipped duplicate round_id in session: {round_id}")
-                self.session_duplicate_count += 1
-                return False
-            self.session_seen_round_ids.add(round_id)
-            self.session_seen_round_ids.add(r_str)
-        else:
-            if round_id in self.seen_round_ids or r_str in self.seen_round_ids:
-                logger.debug(f"[Collector] Skipped duplicate round_id: {round_id}")
-                self.session_duplicate_count += 1
-                return False
-            self.seen_round_ids.add(round_id)
-            self.seen_round_ids.add(r_str)
+        if r_str in self.seen_round_ids:
+            self.session_duplicate_count += 1
+            return False
 
         try:
             m_val = round(float(multiplier), 2)
-            if m_val < 1.0:
+            if not np.isfinite(m_val) or m_val < 1.0:
                 logger.warning(f"[Collector] Invalid multiplier {m_val} for round {round_id}")
                 self.session_rejected_count += 1
                 return False
@@ -469,7 +458,7 @@ class StakeDataCollector:
         )
 
         # 4. Continuous validation check
-        is_valid, v_status, v_reasons = collection_supervisor.verify_round_record(record, is_live_ingest=True)
+        is_valid, v_status, v_reasons = self.supervisor.verify_round_record(record, is_live_ingest=True)
         record["validation_status"] = v_status
         record["quarantine_reasons"] = v_reasons
 
@@ -503,10 +492,10 @@ class StakeDataCollector:
 
         if self.is_active:
             self.session_rounds_collected += 1
+            self.session_seen_round_ids.add(r_str)
 
-        # 7. Continuously mirror to flattened CSV
-        if len(self.collected_rounds) % 5 == 0 or len(self.collected_rounds) < 10:
-            self._save_mirror_csv()
+        # Rebuild once after restart or a failed write, then append every round.
+        self._save_mirror_csv()
 
         logger.info(
             f"[Collector] Stored genuine Stake Round #{round_id} at {m_val:.2f}x [{v_status}] "
@@ -559,8 +548,8 @@ class StakeDataCollector:
         r_str = str(round_id)
         ledger_entry = ledger._records.get(r_str) or ledger._records.get(round_id)
 
-        cutoff_ts = pre.get("available_data_cutoff_ts") or pre.get("permitted_feature_cutoff") or timestamp
-        pred_ts = pre.get("prediction_generation_ts") or pre.get("prediction_timestamp") or timestamp
+        cutoff_ts = pre.get("available_data_cutoff_ts") or pre.get("permitted_feature_cutoff")
+        pred_ts = pre.get("prediction_generation_ts") or pre.get("prediction_timestamp")
 
         pre_hash = (
             pre.get("pre_round_hash")
@@ -584,25 +573,11 @@ class StakeDataCollector:
             or ""
         )
 
-        if not input_hash and model_predictions:
-            input_hash = hashlib.sha256(json.dumps(model_predictions, sort_keys=True, default=str).encode("utf-8")).hexdigest()
-        if not pre_hash and champion_probs:
-            encoded_f = json.dumps({"round_id": round_id, "probs": champion_probs, "cutoff": cutoff_ts}, sort_keys=True).encode("utf-8")
-            pre_hash = hashlib.sha256(encoded_f).hexdigest()
-        if not res_hash:
-            encoded_r = json.dumps({"round_id": round_id, "multiplier": multiplier, "ts": timestamp, "linked_pre_round_hash": pre_hash}, sort_keys=True).encode("utf-8")
-            res_hash = hashlib.sha256(encoded_r).hexdigest()
-
-        # Timestamps and monotonic ordering enforcement
+        # Missing observations must remain missing, never infer flight from the crash.
         crash_mono = time.monotonic()
         pred_mono = pre.get("backend_monotonic_prediction_ts")
-        if pred_mono is None:
-            pred_mono = crash_mono - 15.0
-
-        flying_ts = round_start_flying_ts or pre.get("round_start_flying_ts") or timestamp
+        flying_ts = round_start_flying_ts or pre.get("round_start_flying_ts")
         flying_mono = backend_monotonic_flying_ts or pre.get("backend_monotonic_flying_ts")
-        if flying_mono is None:
-            flying_mono = pred_mono + max(0.5, (crash_mono - pred_mono) * 0.4)
 
         rec = {
             # Identity and provenance
@@ -619,8 +594,8 @@ class StakeDataCollector:
             "prediction_generation_timestamp": pred_ts,
             "permitted_feature_cutoff": cutoff_ts,
             "round_start_flying_ts": flying_ts,
-            "backend_monotonic_prediction_ts": round(float(pred_mono), 4),
-            "backend_monotonic_flying_ts": round(float(flying_mono), 4),
+            "backend_monotonic_prediction_ts": round(float(pred_mono), 4) if pred_mono is not None else None,
+            "backend_monotonic_flying_ts": round(float(flying_mono), 4) if flying_mono is not None else None,
             "backend_monotonic_crash_ts": round(float(crash_mono), 4),
             "feature_version": pre.get("feature_version", "features_v001"),
             "model_version": pre.get("model_version", "v1.0.0_initial"),
@@ -770,11 +745,17 @@ class StakeDataCollector:
     def _save_mirror_csv(self) -> None:
         """Write current collected dataset to CSV with flattened columns."""
         try:
-            flat_rows = [self._flatten_record_for_csv(r) for r in self.collected_rounds]
-            df = pd.DataFrame(flat_rows)
-            df.to_csv(self.csv_path, index=False)
-        except Exception as e:
-            logger.debug(f"[Collector] CSV mirror error: {e}")
+            append = self._mirror_current and self.csv_path.exists()
+            records = self.collected_rounds[-1:] if append else self.collected_rounds
+            with self.csv_path.open("a" if append else "w", newline="", encoding="utf-8") as out:
+                writer = csv.DictWriter(out, fieldnames=self._flatten_record_for_csv(records[0]).keys())
+                if not append:
+                    writer.writeheader()
+                writer.writerows(self._flatten_record_for_csv(record) for record in records)
+            self._mirror_current = True
+        except Exception as exc:
+            self._mirror_current = False
+            logger.warning("Could not update CSV mirror: %s", exc)
 
     def get_dataset_hash(self) -> str:
         """Compute SHA-256 fingerprint of current collected rounds."""
@@ -806,7 +787,7 @@ class StakeDataCollector:
         if self.is_active:
             self._check_timer_and_limits()
 
-        supervisor_summary = collection_supervisor.get_quality_summary()
+        supervisor_summary = self.supervisor.get_quality_summary()
 
         return {
             "is_active": self.is_active,

@@ -62,6 +62,7 @@ class PredictionLedger:
                     r_id = entry.get("round_id")
                     if r_id is None:
                         continue
+                    r_id = str(r_id)
 
                     entry_type = entry.get("entry_type")
                     if entry_type == "pre_round_prediction":
@@ -69,7 +70,7 @@ class PredictionLedger:
                         self._pre_round_hashes[r_id] = entry.get("pre_round_hash", "")
                     elif entry_type == "round_resolution":
                         if r_id in self._records:
-                            self._records[r_id]["resolution"] = entry
+                            self._records[r_id]["resolution"] = entry["resolution"]
             logger.info(f"Loaded {len(self._records)} ledger entries from {self.ledger_path}")
         except Exception as e:
             logger.warning(f"Error loading prediction ledger from {self.ledger_path}: {e}")
@@ -92,6 +93,7 @@ class PredictionLedger:
         dataset_version: str = "dataset_v001",
         preprocessing_version: str = "cleaner_v001",
         input_feature_hash: Optional[str] = None,
+        xgb_fingerprint: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Persist an immutable pre-round prediction record BEFORE round outcome is revealed."""
         r_key = str(round_id)
@@ -100,7 +102,11 @@ class PredictionLedger:
         if r_key in self._records and "pre_round_forecast" in self._records[r_key]:
             existing = self._records[r_key]["pre_round_forecast"]
             # Verify exact content match
-            if existing.get("selected_forecast") != selected_forecast:
+            if (existing.get("selected_forecast") != (selected_forecast or incumbent_ensemble_probs)
+                    or existing.get("model_predictions") != model_predictions
+                    or existing.get("xgb_fingerprint") != xgb_fingerprint
+                    or existing.get("source_provenance") != source_provenance
+                    or "resolution" in self._records[r_key]):
                 raise ImmutabilityViolationError(
                     f"Illegal attempt to alter frozen pre-round prediction for Round #{round_id}!"
                 )
@@ -116,6 +122,7 @@ class PredictionLedger:
                 "available_data_cutoff_ts": event_timestamps.get("available_data_cutoff_ts", datetime.now(timezone.utc).isoformat()),
             },
             "model_version": model_version,
+            "xgb_fingerprint": xgb_fingerprint,
             "feature_version": feature_version,
             "dataset_version": dataset_version,
             "preprocessing_version": preprocessing_version,
@@ -150,9 +157,6 @@ class PredictionLedger:
 
         self._records[r_key] = ledger_entry
         self._pre_round_hashes[r_key] = pre_hash
-        if isinstance(round_id, int):
-            self._records[round_id] = ledger_entry
-            self._pre_round_hashes[round_id] = pre_hash
 
         logger.debug(f"[Ledger] Recorded frozen pre-round prediction for Round #{round_id} (hash={pre_hash[:12]})")
         return ledger_entry
@@ -360,6 +364,14 @@ class PredictionLedger:
             "violations": violations,
             "is_immutable": len(violations) == 0,
         }
+
+    def cached_audit(self):
+        """Avoid scanning the entire log on each websocket frame."""
+        version = self.ledger_path.stat().st_mtime_ns if self.ledger_path.exists() else 0
+        if getattr(self, "_audit_version", None) != version:
+            self._audit = self.verify_ledger_integrity()
+            self._audit_version = version
+        return self._audit
 
     def get_recent_entries(self, limit: int = 15) -> List[Dict[str, Any]]:
         """Return the most recent resolved and active ledger entries."""
